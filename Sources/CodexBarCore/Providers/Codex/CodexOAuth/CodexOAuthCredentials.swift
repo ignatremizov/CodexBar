@@ -67,6 +67,7 @@ public enum CodexOAuthCredentialsError: LocalizedError, Sendable {
     case unreadable
     case decodeFailed(String)
     case missingTokens
+    case invalidAuthFileSelection
     case nativeRefreshRequired
     case readOnlySource
 
@@ -80,6 +81,8 @@ public enum CodexOAuthCredentialsError: LocalizedError, Sendable {
             "Failed to decode Codex credentials: \(message)"
         case .missingTokens:
             "Codex auth.json exists but contains no tokens."
+        case .invalidAuthFileSelection:
+            "CODEX_AUTH_FILE must be a filename inside CODEX_HOME or an absolute regular-file path."
         case .nativeRefreshRequired:
             "Codex auth.json needs refresh. Reauthenticate this account or run `codex login` in the same Codex home."
         case .readOnlySource:
@@ -94,10 +97,10 @@ public enum CodexOAuthCredentialsStore {
     private static let codexJWTExpirationRange: ClosedRange<Int64> =
         -8_334_601_228_800...8_210_266_876_799
 
-    private static func authFilePath(
+    static func authFilePath(
         env: [String: String] = ProcessInfo.processInfo.environment,
         fileManager: FileManager = .default,
-        homeDirectory: URL? = nil) -> URL
+        homeDirectory: URL? = nil) throws -> URL
     {
         let home =
             if self.nonEmpty(env["CODEX_HOME"]) != nil {
@@ -106,9 +109,30 @@ public enum CodexOAuthCredentialsStore {
                 (homeDirectory ?? fileManager.homeDirectoryForCurrentUser)
                     .appendingPathComponent(".codex", isDirectory: true)
             }
-        return
-            home
-                .appendingPathComponent("auth.json")
+        guard let selector = self.nonEmpty(env["CODEX_AUTH_FILE"]) else {
+            return home.appendingPathComponent("auth.json")
+        }
+
+        guard !selector.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw CodexOAuthCredentialsError.invalidAuthFileSelection
+        }
+        let selectedURL: URL
+        if (selector as NSString).isAbsolutePath {
+            selectedURL = URL(fileURLWithPath: selector, isDirectory: false).standardizedFileURL
+        } else {
+            guard !selector.contains("/"), !selector.contains("\\"), selector != ".", selector != ".." else {
+                throw CodexOAuthCredentialsError.invalidAuthFileSelection
+            }
+            selectedURL = home.appendingPathComponent(selector, isDirectory: false).standardizedFileURL
+        }
+
+        if CodexCredentialFileAccess.fileExists(at: selectedURL, fileManager: fileManager) {
+            let attributes = try? fileManager.attributesOfItem(atPath: selectedURL.path)
+            guard attributes?[.type] as? FileAttributeType == .typeRegular else {
+                throw CodexOAuthCredentialsError.invalidAuthFileSelection
+            }
+        }
+        return selectedURL
     }
 
     public static func load(
@@ -163,7 +187,7 @@ public enum CodexOAuthCredentialsStore {
         homeDirectory: URL?,
         allowExternalSources: Bool) throws -> CodexOAuthCredentials
     {
-        guard CodexCredentialFileAccess.permits(self.authFilePath(env: env, homeDirectory: homeDirectory)) else {
+        guard try CodexCredentialFileAccess.permits(self.authFilePath(env: env, homeDirectory: homeDirectory)) else {
             throw CodexOAuthCredentialsError.notFound
         }
         do {
@@ -234,7 +258,7 @@ public enum CodexOAuthCredentialsStore {
         fileManager: FileManager = .default,
         homeDirectory: URL? = nil) throws -> Data
     {
-        let url = self.authFilePath(env: env, fileManager: fileManager, homeDirectory: homeDirectory)
+        let url = try self.authFilePath(env: env, fileManager: fileManager, homeDirectory: homeDirectory)
         return try self.readAuthData(at: url)
     }
 
@@ -329,7 +353,7 @@ public enum CodexOAuthCredentialsStore {
         guard credentials.source.canPersistRefresh else {
             throw CodexOAuthCredentialsError.readOnlySource
         }
-        let url = self.authFilePath(env: env)
+        let url = try self.authFilePath(env: env)
         guard CodexCredentialFileAccess.permits(url) else { throw CodexOAuthCredentialsError.notFound }
         if try CodexCredentialFileAccess.substituteWriteForTesting(at: url) { return }
 
@@ -374,7 +398,8 @@ public enum CodexOAuthCredentialsStore {
         // invitation to silently substitute another application's session.
         case .notFound:
             return true
-        case .unreadable, .decodeFailed, .missingTokens, .nativeRefreshRequired, .readOnlySource:
+        case .unreadable, .decodeFailed, .missingTokens, .invalidAuthFileSelection, .nativeRefreshRequired,
+             .readOnlySource:
             return false
         }
     }
@@ -559,8 +584,8 @@ public enum CodexOAuthCredentialsStore {
 
 #if DEBUG
 extension CodexOAuthCredentialsStore {
-    static func _authFileURLForTesting(env: [String: String]) -> URL {
-        self.authFilePath(env: env)
+    static func _authFileURLForTesting(env: [String: String]) throws -> URL {
+        try self.authFilePath(env: env)
     }
 
     static func _loadForUsageForTesting(

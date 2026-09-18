@@ -36,8 +36,13 @@ if args[0]=='cost':
  print(json.dumps([{'provider':'codex','historyCoverageIsEstablished':True,'last30DaysCostUSD':12,
  'daily':[{'date':datetime.date.today().isoformat(),'totalCost':3}], 'totals':{'inputTokens':100}}]))
 else:
- print(json.dumps([{'provider':provider,'usage':{'identity':{'accountEmail':'private@example.com'},
- 'primary':{'usedPercent':40,'windowMinutes':300,'resetsAt':'2030-01-01T00:00:00Z'}}}]))
+ usage={'identity':{'accountEmail':'private@example.com'},
+ 'primary':{'usedPercent':40,'windowMinutes':300,'resetsAt':'2030-01-01T00:00:00Z'}}
+ if provider=='antigravity':
+  usage['extraRateWindows']=[
+   {'id':'antigravity-quota-summary-gemini-5h','title':'Gemini 5-hour','window':{'usedPercent':25,'windowMinutes':300,'resetsAt':'2030-01-01T00:00:00Z'}},
+   {'id':'antigravity-quota-summary-gemini-weekly','title':'Gemini weekly','window':{'usedPercent':50,'windowMinutes':10080,'resetsAt':'2030-01-02T00:00:00Z'}}]
+ print(json.dumps([{'provider':provider,'usage':usage}]))
 ''')
         self.fake.chmod(0o755)
         self.log = (self.root / 'desktop.log').open('w+')
@@ -162,6 +167,12 @@ else:
         self.assertEqual([call['args'][call['args'].index('--provider') + 1] for call in calls[-2:]], ['claude', 'codex'])
         self.assertFalse(self.client('--configure', '{"providerOrder":["codex","codex"]}', check=False)['ok'])
         self.assertFalse(self.client('--configure', '{"providerOrder":[]}', check=False)['ok'])
+
+    def test_antigravity_uses_named_quota_summary_windows(self):
+        self.client('--configure', '{"provider":"antigravity"}')
+        value = self.wait_for(lambda value: value.get('entries') and value['entries'][0]['provider'] == 'antigravity')
+        self.assertEqual([window['label'] for window in value['entries'][0]['windows']], ['Gemini 5-hour', 'Gemini weekly'])
+        self.assertEqual([window['displayValue'] for window in value['entries'][0]['windows']], [75, 50])
 
     def test_custom_provider_partial_failure_keeps_other_results(self):
         self.client('--configure', '{"provider":"custom","providerOrder":["claude","codex"]}')

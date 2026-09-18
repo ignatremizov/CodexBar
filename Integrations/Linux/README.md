@@ -203,6 +203,14 @@ Optional notifications use the desktop's D-Bus notification service for remainin
 quota threshold crossings, observed resets, and service-status transitions.
 Startup, provider errors, and ambiguous multi-account results stay silent.
 
+For Codex, the Linux tray also discovers regular `auth*.json` files directly under
+`$CODEX_HOME` (or `~/.codex` when `CODEX_HOME` is unset). The selected account is
+passed to the Swift CLI with `CODEX_AUTH_FILE`, matching Codex CLI credential-file
+selection. Normal polling refreshes only that selected auth file. The tray's
+**Codex accounts** submenu can check one account on demand, or **Check all Codex
+accounts** explicitly; successful checks are cached in memory and shown beside the
+account as quota summaries. Symlinks and nested relative auth paths are not used.
+
 Closing a window leaves the backend running. Quit from the usage window or tray,
 or use `codexbar-linux --quit`. Launching again opens the existing process.
 Preferences live in `$XDG_CONFIG_HOME/codexbar/linux.json` (normally `~/.config`),

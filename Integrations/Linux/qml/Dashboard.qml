@@ -6,7 +6,7 @@ import "../Shared/Usage.js" as Usage
 ApplicationWindow {
     id: window
     title: "Usage & Spend"
-    width: 820; height: 700
+    width: 900; height: 700
     minimumWidth: 480; minimumHeight: 420
     property int selectedTab: 0
     readonly property bool refreshing: selectedTab === 0 ? desktop.busy : desktop.costBusy
@@ -38,8 +38,8 @@ ApplicationWindow {
         implicitHeight: 64
     }
     ColumnLayout {
-        anchors.fill: parent; anchors.margins: width < 500 ? 12 : 20
-        spacing: 12
+        anchors.fill: parent; anchors.margins: width < 500 ? 8 : 12
+        spacing: 8
         TabBar {
             Layout.fillWidth: true
             currentIndex: window.selectedTab
@@ -59,9 +59,9 @@ ApplicationWindow {
             contentWidth: availableWidth
             ColumnLayout {
                 width: scroll.availableWidth
-                spacing: 16
+                spacing: window.selectedTab === 0 && desktop.settings.provider === "codex" ? 6 : 16
                 Repeater {
-                    model: window.selectedTab === 0 ? desktop.entries : []
+                    model: window.selectedTab === 0 ? desktop.usageEntries : []
                     UsageCard { required property var modelData; entry: modelData }
                 }
                 Label {
@@ -102,6 +102,14 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             Button { text: window.refreshing ? "Refreshing…" : "Refresh"; enabled: !window.refreshing && (window.selectedTab === 0 || desktop.settings.showCosts); onClicked: window.refreshCurrent() }
+            Button {
+                text: "Check all Codex accounts"
+                visible: window.selectedTab === 0 && desktop.codexAuthFiles.length > 1 &&
+                    (desktop.settings.provider === "codex" ||
+                     (desktop.settings.provider === "custom" && desktop.settings.providerOrder.indexOf("codex") >= 0))
+                enabled: !window.refreshing
+                onClicked: desktop.checkAllCodexAuthFiles()
+            }
             Item { Layout.fillWidth: true }
             Button { text: "Close"; onClicked: window.hide() }
         }

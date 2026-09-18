@@ -7,46 +7,89 @@ Frame {
     id: root
     required property var entry
     property color accent: palette.highlight
-    padding: 14
+    readonly property bool compactCodexAccount: entry.provider === "codex" && !!entry.authFile
+    readonly property bool compactQuotaCard: compactCodexAccount || entry.provider === "antigravity"
+    padding: compactCodexAccount ? 8 : compactQuotaCard ? 10 : 14
     Layout.fillWidth: true
-    implicitHeight: content.implicitHeight + topPadding + bottomPadding
-    ColumnLayout {
+    contentItem: ColumnLayout {
         id: content
-        width: parent.width
-        spacing: 12
+        spacing: root.compactCodexAccount ? 5 : root.compactQuotaCard ? 7 : 12
         RowLayout {
             Layout.fillWidth: true
-            Label { text: Usage.providerName(root.entry.provider); font.bold: true; font.pixelSize: 18; Layout.fillWidth: true; wrapMode: Text.Wrap }
-            Label { text: root.entry.plan || ""; opacity: 0.65; Layout.maximumWidth: root.width / 2; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+            Label {
+                text: root.compactCodexAccount ? (root.entry.accountLabel || root.entry.authFile) : Usage.providerName(root.entry.provider)
+                font.bold: true
+                font.pixelSize: root.compactCodexAccount ? 15 : 18
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            Label { text: root.entry.selected ? "Selected" : ""; visible: text !== ""; opacity: 0.65 }
+            Label {
+                text: root.entry.plan || ""
+                visible: text !== ""
+                opacity: 0.65
+                Layout.maximumWidth: root.width / 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+            Button {
+                text: "Check"
+                visible: root.entry.provider === "codex" && root.entry.authFile
+                enabled: !desktop.busy
+                onClicked: desktop.checkCodexAuthFile(root.entry.authFile)
+            }
         }
         Label {
             text: root.entry.accountLabel || ""
-            visible: text !== ""
+            visible: !root.compactCodexAccount && text !== ""
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
         }
-        Label { text: root.entry.status || ""; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7 }
+        Label { text: root.entry.status || ""; visible: !root.compactCodexAccount && text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7 }
         Label { text: root.entry.error || ""; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Repeater {
             model: root.entry.windows
             ColumnLayout {
                 required property var modelData
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: root.compactQuotaCard ? 2 : 6
                 RowLayout {
                     Layout.fillWidth: true
-                    Label { text: modelData.label; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText }
+                    Label { text: modelData.label; Layout.fillWidth: true; textFormat: Text.PlainText }
                     Label { text: Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay) + "% " + (desktop.settings.quotaDisplay === "used" ? "used" : "left"); font.bold: true }
                 }
-                ProgressBar { Layout.fillWidth: true; from: 0; to: 100; value: Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay); palette.highlight: desktop.settings.warningColors && modelData.remaining <= desktop.settings.notifyThreshold ? "#d97732" : root.accent }
-                Label { text: Usage.resetText(modelData.resetsAt, clock.now, desktop.settings.resetDisplay); opacity: 0.65; Layout.fillWidth: true; wrapMode: Text.Wrap }
-                Label { text: modelData.pace || ""; visible: desktop.settings.showPace && text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.7 }
+                ProgressBar {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: root.compactQuotaCard ? 8 : implicitHeight
+                    from: 0; to: 100
+                    value: Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay)
+                    palette.highlight: desktop.settings.warningColors && modelData.remaining <= desktop.settings.notifyThreshold ? "#d97732" : root.accent
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label {
+                        text: Usage.resetText(modelData.resetsAt, clock.now, desktop.settings.resetDisplay)
+                        opacity: 0.65
+                        Layout.preferredWidth: implicitWidth
+                    }
+                    Label {
+                        text: modelData.pace || ""
+                        visible: desktop.settings.showPace && text !== ""
+                        Layout.fillWidth: true
+                        horizontalAlignment: Text.AlignRight
+                        wrapMode: Text.NoWrap
+                        opacity: 0.7
+                    }
+                }
             }
         }
-        Label { text: "Credits: " + root.entry.credits; visible: root.entry.credits !== null && root.entry.credits !== undefined }
+        Label {
+            text: "Credits: " + root.entry.credits
+            visible: root.entry.credits !== null && root.entry.credits !== undefined && (!root.compactCodexAccount || Number(root.entry.credits) !== 0)
+        }
         Repeater {
-            model: root.entry.details || []
+            model: root.compactCodexAccount ? [] : (root.entry.details || [])
             ColumnLayout {
                 required property var modelData
                 Layout.fillWidth: true

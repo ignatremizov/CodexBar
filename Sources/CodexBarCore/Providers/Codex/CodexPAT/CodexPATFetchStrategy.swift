@@ -35,7 +35,7 @@ struct CodexPATFetchStrategy: ProviderFetchStrategy {
             switch credentialsError {
             case .notFound, .unreadable, .missingTokens:
                 return true
-            case .decodeFailed, .readOnlySource, .nativeRefreshRequired:
+            case .decodeFailed, .invalidAuthFileSelection, .readOnlySource, .nativeRefreshRequired:
                 return false
             }
         }

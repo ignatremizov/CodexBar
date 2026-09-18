@@ -101,9 +101,13 @@ public enum CodexAuthFingerprint {
     }
 
     public static func fingerprint(env: [String: String], fileManager: FileManager = .default) -> String? {
-        self.fingerprint(
-            homePath: CodexHomeScope.ambientHomeURL(env: env, fileManager: fileManager).path,
-            fileManager: fileManager)
+        guard let url = try? CodexOAuthCredentialsStore.authFilePath(env: env, fileManager: fileManager),
+              CodexCredentialFileAccess.fileExists(at: url, fileManager: fileManager),
+              let data = try? CodexCredentialFileAccess.read(at: url)
+        else {
+            return nil
+        }
+        return self.fingerprint(data: data)
     }
 
     public static func fingerprint(data: Data) -> String {

@@ -729,7 +729,7 @@ struct CodexManagedRoutingTests {
 
         try CodexOAuthCredentialsStore.save(credentials, env: env)
 
-        let authURL = CodexOAuthCredentialsStore._authFileURLForTesting(env: env)
+        let authURL = try CodexOAuthCredentialsStore._authFileURLForTesting(env: env)
         #expect(authURL.path == managedHome.appendingPathComponent("auth.json").path)
 
         let loaded = try CodexOAuthCredentialsStore.load(env: env)

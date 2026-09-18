@@ -13,16 +13,27 @@ function rows(text, showIdentity) {
         var usage = entry.usage || {};
         var identity = usage.identity || {};
         var windows = [];
-        ["primary", "secondary", "tertiary"].forEach(function(key, index) {
-            var window = usage[key];
-            var left = remaining(window);
-            if (left === null) return;
-            var minutes = window.windowMinutes;
-            var label = minutes >= 1440 ? (minutes / 1440) + " day" :
-                minutes > 0 ? (minutes / 60) + " hour" : ["Session", "Weekly", "Additional"][index];
-            windows.push({key: key, label: label, remaining: left, resetsAt: window.resetsAt || "",
-                pace: entry.pace && entry.pace[key] ? String(entry.pace[key].summary || "") : ""});
-        });
+        var antigravityWindows = entry.provider === "antigravity" && Array.isArray(usage.extraRateWindows) ?
+            usage.extraRateWindows.filter(function(extra) {
+                return extra && extra.window && remaining(extra.window) !== null;
+            }) : [];
+        if (antigravityWindows.length) {
+            antigravityWindows.forEach(function(extra) {
+                windows.push({key: String(extra.id || extra.title || "extra"), label: String(extra.title || "Quota"),
+                    remaining: remaining(extra.window), resetsAt: extra.window.resetsAt || "", pace: ""});
+            });
+        } else {
+            ["primary", "secondary", "tertiary"].forEach(function(key, index) {
+                var window = usage[key];
+                var left = remaining(window);
+                if (left === null) return;
+                var minutes = window.windowMinutes;
+                var label = minutes >= 1440 ? (minutes / 1440) + " day" :
+                    minutes > 0 ? (minutes / 60) + " hour" : ["Session", "Weekly", "Additional"][index];
+                windows.push({key: key, label: label, remaining: left, resetsAt: window.resetsAt || "",
+                    pace: entry.pace && entry.pace[key] ? String(entry.pace[key].summary || "") : ""});
+            });
+        }
         return {
             provider: entry.provider,
             failed: !!entry.error,

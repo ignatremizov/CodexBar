@@ -22,6 +22,13 @@ ApplicationWindow {
         var s = desktop.settings;
         provider.editText = s.provider; source.currentIndex = source.model.indexOf(s.source);
         account.value = s.accountIndex; allAccounts.checked = s.allAccounts;
+        var codexIndex = 0;
+        for (var i = 0; i < desktop.codexAuthFiles.length; ++i) {
+            if (desktop.codexAuthFiles[i].file === s.codexAuthFile || desktop.codexAuthFiles[i].selected) {
+                codexIndex = i; break;
+            }
+        }
+        codexAccount.currentIndex = codexIndex;
         identity.checked = s.showIdentity; costs.checked = s.showCosts; status.checked = s.showStatus;
         notices.checked = s.notifications; threshold.value = s.notifyThreshold; interval.value = s.refreshSeconds;
         providerOrder = s.providerOrder.slice();
@@ -98,10 +105,23 @@ ApplicationWindow {
                         }
                         RowLayout {
                             Layout.fillWidth: true
+                            visible: provider.editText === "codex"
+                            Label { text: "Codex account"; Layout.fillWidth: true; wrapMode: Text.Wrap }
+                            ComboBox {
+                                id: codexAccount
+                                Layout.preferredWidth: 260
+                                model: desktop.codexAuthFiles
+                                textRole: "label"
+                                valueRole: "file"
+                            }
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            visible: provider.editText !== "codex"
                             Label { text: "Account (0 = default)"; Layout.fillWidth: true; wrapMode: Text.Wrap }
                             SpinBox { enabled: !allAccounts.checked && ["custom", "both", "all", "enabled"].indexOf(provider.editText) < 0; id: account; from: 0; to: 999; editable: true }
                         }
-                        Option { enabled: ["custom", "both", "all", "enabled"].indexOf(provider.editText) < 0; id: allAccounts; text: "All accounts" }
+                        Option { visible: provider.editText !== "codex"; enabled: ["custom", "both", "all", "enabled"].indexOf(provider.editText) < 0; id: allAccounts; text: "All accounts" }
                         Option { id: identity; text: "Show account identity" }
                         RowLayout {
                             Layout.fillWidth: true
@@ -188,6 +208,7 @@ ApplicationWindow {
                 onClicked: {
                     if (desktop.saveSettings({provider: provider.editText.trim(), source: source.currentText,
                         accountIndex: account.value, allAccounts: allAccounts.checked, showIdentity: identity.checked,
+                        codexAuthFile: provider.editText === "codex" && codexAccount.currentIndex >= 0 ? codexAccount.currentValue : "",
                         showCosts: costs.checked, showStatus: status.checked, notifications: notices.checked,
                         notifyThreshold: threshold.value, refreshSeconds: interval.value,
                         providerOrder: window.providerOrder, quotaDisplay: quota.currentText, resetDisplay: reset.currentText,

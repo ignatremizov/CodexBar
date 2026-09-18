@@ -61,7 +61,7 @@ public struct DefaultCodexSystemAccountObserver: CodexSystemAccountObserving {
             email: rawEmail.lowercased(),
             workspaceLabel: self.workspaceCache.workspaceLabel(for: providerAccountID),
             workspaceAccountID: providerAccountID,
-            authFingerprint: CodexAuthFingerprint.fingerprint(homePath: homeURL.path),
+            authFingerprint: CodexAuthFingerprint.fingerprint(env: environment),
             codexHomePath: homeURL.path,
             observedAt: Date(),
             identity: account.identity)

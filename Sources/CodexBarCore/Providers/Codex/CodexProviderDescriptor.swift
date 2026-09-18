@@ -502,7 +502,7 @@ struct CodexOAuthFetchStrategy: ProviderFetchStrategy {
             switch credentialsError {
             case .notFound, .unreadable, .missingTokens, .nativeRefreshRequired:
                 return true
-            case .decodeFailed, .readOnlySource:
+            case .decodeFailed, .invalidAuthFileSelection, .readOnlySource:
                 return false
             }
         }

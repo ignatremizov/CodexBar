@@ -1,6 +1,7 @@
 #include "../DesktopController.h"
 
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -41,6 +42,111 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), QByteArray("--hold\n--\n") + temporary.filePath("codex").toUtf8() + "\nlogout\n");
         qputenv("PATH", originalPath);
+    }
+
+    void namedCodexAuthFilesAreCheckedOnDemand() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        const QByteArray originalHome = qgetenv("HOME");
+        const QByteArray originalCodexHome = qgetenv("CODEX_HOME");
+        const QByteArray originalCodexAuthFile = qgetenv("CODEX_AUTH_FILE");
+        const QByteArray originalXdgConfig = qgetenv("XDG_CONFIG_HOME");
+
+        const auto codexHome = temporary.filePath("codex-home");
+        QVERIFY(QDir().mkpath(codexHome));
+        qputenv("HOME", temporary.path().toUtf8());
+        qputenv("CODEX_HOME", codexHome.toUtf8());
+        qunsetenv("CODEX_AUTH_FILE");
+        qputenv("XDG_CONFIG_HOME", temporary.filePath("config").toUtf8());
+
+        for (const auto &name : {QString("auth.json"), QString("auth-office.json")}) {
+            QFile file(QDir(codexHome).filePath(name));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QCOMPARE(file.write("{}"), qint64(2));
+        }
+        const auto target = QDir(codexHome).filePath("auth-target.json");
+        QFile targetFile(target);
+        QVERIFY(targetFile.open(QIODevice::WriteOnly));
+        QCOMPARE(targetFile.write("{}"), qint64(2));
+        targetFile.close();
+        QVERIFY(QFile::link(target, QDir(codexHome).filePath("auth-link.json")));
+
+        const auto logPath = temporary.filePath("usage-log");
+        const auto cliPath = temporary.filePath("fake-cli");
+        QFile cli(cliPath);
+        QVERIFY(cli.open(QIODevice::WriteOnly));
+        const auto script = QByteArray("#!/bin/sh\n") +
+            "if [ \"$1\" = usage ]; then\n" +
+            "  provider=codex\n" +
+            "  previous=\n" +
+            "  for argument in \"$@\"; do\n" +
+            "    if [ \"$previous\" = --provider ]; then provider=\"$argument\"; break; fi\n" +
+            "    previous=\"$argument\"\n" +
+            "  done\n" +
+            "  printf '%s\\n' \"${CODEX_AUTH_FILE:-<unset>}\" >> \"$CODEX_AUTH_TEST_LOG\"\n" +
+            "  if [ -n \"${CODEX_AUTH_TEST_DELAY:-}\" ]; then sleep \"$CODEX_AUTH_TEST_DELAY\"; fi\n" +
+            "  printf '[{\"provider\":\"%s\",\"usage\":{\"primary\":{\"usedPercent\":25,\"windowMinutes\":300}}}]\\n' \"$provider\"\n" +
+            "elif [ \"$1\" = config ]; then printf '[]'; fi\n";
+        QCOMPARE(cli.write(script), qint64(script.size()));
+        cli.close();
+        QVERIFY(cli.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        qputenv("CODEX_AUTH_TEST_LOG", logPath.toUtf8());
+
+        DesktopController controller(cliPath);
+        QTest::qWait(50);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+
+        const auto discovered = controller.codexAuthFiles();
+        QCOMPARE(discovered.size(), 3); // auth.json, auth-office.json, and regular auth-target.json; symlink excluded.
+        QCOMPARE(controller.usageEntries().size(), 3);
+        QVERIFY(controller.checkCodexAuthFile("auth-office.json"));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+        QCOMPARE(controller.entries().size(), 1);
+        QCOMPARE(controller.entries().first().toMap().value("accountLabel").toString(), QString("office"));
+
+        qputenv("CODEX_AUTH_TEST_DELAY", "0.7");
+        QElapsedTimer checkAllElapsed;
+        checkAllElapsed.start();
+        QVERIFY(controller.checkAllCodexAuthFiles());
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+        QVERIFY2(checkAllElapsed.elapsed() < 1600, "Check all Codex accounts should run account probes in parallel");
+        QCOMPARE(controller.entries().size(), 3);
+        QStringList labels;
+        for (const auto &entry : controller.entries()) labels.append(entry.toMap().value("accountLabel").toString());
+        QVERIFY(labels.contains("default"));
+        QVERIFY(labels.contains("office"));
+        QVERIFY(labels.contains("target"));
+
+        QVERIFY(controller.saveSettings(QVariantMap{
+            {"provider", "custom"},
+            {"providerOrder", QStringList{"codex", "antigravity"}},
+        }));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+        auto customEntries = controller.usageEntries();
+        QVERIFY(std::any_of(customEntries.begin(), customEntries.end(), [](const QVariant &entry) {
+            return entry.toMap().value("provider").toString() == "antigravity";
+        }));
+        QVERIFY(controller.checkCodexAuthFile("auth-office.json"));
+        QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
+        customEntries = controller.usageEntries();
+        QVERIFY2(std::any_of(customEntries.begin(), customEntries.end(), [](const QVariant &entry) {
+            return entry.toMap().value("provider").toString() == "antigravity";
+        }), "Checking one Codex account must preserve already-fetched non-Codex providers");
+
+        QFile log(logPath);
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const auto lines = QString::fromUtf8(log.readAll()).split('\n', Qt::SkipEmptyParts);
+        QVERIFY(lines.count("auth-office.json") >= 2); // singular action plus check-all.
+        QVERIFY(lines.contains("auth.json"));
+        QVERIFY(lines.contains("auth-target.json"));
+        QVERIFY(!lines.contains("auth-link.json"));
+
+        if (originalHome.isNull()) qunsetenv("HOME"); else qputenv("HOME", originalHome);
+        if (originalCodexHome.isNull()) qunsetenv("CODEX_HOME"); else qputenv("CODEX_HOME", originalCodexHome);
+        if (originalCodexAuthFile.isNull()) qunsetenv("CODEX_AUTH_FILE"); else qputenv("CODEX_AUTH_FILE", originalCodexAuthFile);
+        if (originalXdgConfig.isNull()) qunsetenv("XDG_CONFIG_HOME"); else qputenv("XDG_CONFIG_HOME", originalXdgConfig);
+        qunsetenv("CODEX_AUTH_TEST_LOG");
+        qunsetenv("CODEX_AUTH_TEST_DELAY");
     }
 };
 

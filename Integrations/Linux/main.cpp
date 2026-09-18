@@ -148,6 +148,38 @@ int main(int argc, char **argv) {
     menu.addAction("Usage & Spend…", &controller, [&controller] { controller.showWindow("usage"); });
     menu.addAction("Settings…", &controller, [&controller] { controller.showWindow("settings"); });
     menu.addSeparator();
+    auto *codexAccountsMenu = menu.addMenu("Codex accounts");
+    auto rebuildCodexAccountsMenu = [&controller, codexAccountsMenu] {
+        codexAccountsMenu->clear();
+        const auto accounts = controller.codexAuthFiles();
+        if (accounts.isEmpty()) {
+            auto *empty = codexAccountsMenu->addAction("No auth*.json files found");
+            empty->setEnabled(false);
+        } else {
+            for (const auto &value : accounts) {
+                const auto account = value.toMap();
+                const auto file = account.value("file").toString();
+                const auto usage = account.value("usageSummary").toString();
+                auto *action = codexAccountsMenu->addAction(
+                    usage.isEmpty()
+                        ? QString("%1 (%2)").arg(account.value("label").toString(), file)
+                        : QString("%1 — %2").arg(account.value("label").toString(), usage));
+                action->setStatusTip(file);
+                action->setCheckable(true);
+                action->setChecked(account.value("selected").toBool());
+                QObject::connect(action, &QAction::triggered, &controller, [&controller, file] {
+                    controller.checkCodexAuthFile(file);
+                });
+            }
+            codexAccountsMenu->addSeparator();
+            auto *checkAll = codexAccountsMenu->addAction("Check all Codex accounts");
+            QObject::connect(checkAll, &QAction::triggered, &controller, [&controller] {
+                controller.checkAllCodexAuthFiles();
+            });
+        }
+    };
+    rebuildCodexAccountsMenu();
+    QObject::connect(&controller, &DesktopController::codexAuthFilesChanged, codexAccountsMenu, rebuildCodexAccountsMenu);
     menu.addAction("Refresh", &controller, [&controller] { controller.refresh(); controller.refreshCosts(); });
     menu.addAction("Quit CodexBar", &app, &QCoreApplication::quit);
     tray.setContextMenu(&menu);
