@@ -78,18 +78,24 @@ enum AntigravityLocalReader {
     static func makeDailyReportWithStatus(
         context: Context,
         calendar: Calendar = .current,
+        pricing: AntigravityLocalPricing? = nil,
         limits: Limits = Limits(),
         clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         checkCancellation: @escaping () throws -> Void = {}) throws -> DailyReportResult
     {
         let budget = Budget(limits: limits, clock: clock, cancellation: checkCancellation)
         do {
-            let databases = try self.discover(roots: context.databaseRoots, extension: "db", budget: budget)
+            let roots = try self.conversationRoots(context: context, budget: budget)
+            let databases = try self.discover(roots: roots.paths, extension: "db", budget: budget)
             // A discovery error is not absence and never authorizes a cache replacement.
-            if !databases.paths.isEmpty || !databases.isComplete {
+            if !databases.paths.isEmpty || !databases.isComplete || !roots.isComplete {
                 let source = try self.readDatabases(databases.paths, budget: budget)
                 return try self.aggregate(
-                    source, discoveryComplete: databases.isComplete, calendar: calendar, budget: budget)
+                    source,
+                    discoveryComplete: databases.isComplete && roots.isComplete,
+                    calendar: calendar,
+                    pricing: pricing,
+                    budget: budget)
             }
             let cache = try self.discover(roots: [context.cacheRoot], extension: "jsonl", budget: budget)
             guard !cache.paths.isEmpty || !cache.isComplete else {
@@ -98,7 +104,7 @@ enum AntigravityLocalReader {
             }
             let source = try self.readJSONL(cache.paths, budget: budget)
             return try self.aggregate(
-                source, discoveryComplete: cache.isComplete, calendar: calendar, budget: budget)
+                source, discoveryComplete: cache.isComplete, calendar: calendar, pricing: pricing, budget: budget)
         } catch ScanFailure.exhausted {
             return DailyReportResult(
                 report: .init(data: [], summary: nil), coverage: .partial, statistics: budget.statistics)
@@ -109,6 +115,7 @@ enum AntigravityLocalReader {
         _ source: SourceResult,
         discoveryComplete: Bool,
         calendar: Calendar,
+        pricing: AntigravityLocalPricing?,
         budget: Budget) throws -> DailyReportResult
     {
         var isComplete = discoveryComplete && source.isComplete
@@ -137,7 +144,13 @@ enum AntigravityLocalReader {
         for event in source.events {
             try budget.check()
             let row = RowIdentity(session: event.session, row: event.row)
-            guard let entry = self.entry(event, models: models, conflicts: conflicts, calendar: calendar) else {
+            guard let entry = self.entry(
+                event,
+                models: models,
+                conflicts: conflicts,
+                calendar: calendar,
+                pricing: pricing)
+            else {
                 isComplete = false
                 continue
             }
@@ -187,7 +200,8 @@ enum AntigravityLocalReader {
         _ event: Event,
         models: [LabelIdentity: String],
         conflicts: Set<LabelIdentity>,
-        calendar: Calendar) -> CostUsageDailyReport.Entry?
+        calendar: Calendar,
+        pricing: AntigravityLocalPricing?) -> CostUsageDailyReport.Entry?
     {
         guard let usage = event.turn.usage, let timestamp = event.turn.timestampMs
         else { return nil }
@@ -195,7 +209,15 @@ enum AntigravityLocalReader {
         let total = event.total
         let label = event.turn.label.map { LabelIdentity(session: event.session, label: $0) }
         let inherited = label.flatMap { conflicts.contains($0) ? nil : models[$0] }
-        let model = self.normalizeModelID(event.turn.model ?? inherited ?? "unknown")
+        let model = AntigravityLocalPricing.modelFamily(
+            self.normalizeModelID(event.turn.model ?? inherited ?? "unknown"), label: event.turn.label)
+        let date = Date(timeIntervalSince1970: Double(timestamp) / 1000)
+        let cost = self.checkedAdd(usage.output, usage.reasoning).flatMap {
+            pricing?.cost(
+                model: model,
+                tokens: .init(input: input, cached: usage.cacheRead, cacheWrite: event.cacheWrite, output: $0),
+                at: date)
+        }
         let day = CostUsageLocalDay.key(
             from: Date(timeIntervalSince1970: Double(timestamp) / 1000), calendar: calendar)
         return .init(
@@ -207,11 +229,11 @@ enum AntigravityLocalReader {
             reasoningTokens: usage.reasoning,
             totalTokens: total,
             requestCount: 1,
-            costUSD: nil,
+            costUSD: cost,
             modelsUsed: nil,
             modelBreakdowns: [.init(
                 modelName: model,
-                costUSD: nil,
+                costUSD: cost,
                 totalTokens: total,
                 requestCount: 1,
                 inputTokens: input,
@@ -245,7 +267,8 @@ enum AntigravityLocalReader {
                     outputTokens: b.outputTokens,
                     cacheReadTokens: b.cacheReadTokens,
                     cacheCreationTokens: b.cacheCreationTokens,
-                    reasoningTokens: b.reasoningTokens) else { return nil }
+                    reasoningTokens: b.reasoningTokens,
+                    costUSD: b.costUSD) else { return nil }
                 merged = updated
             }
             breakdowns = merged
@@ -261,7 +284,7 @@ enum AntigravityLocalReader {
             reasoningTokens: reason,
             totalTokens: total,
             requestCount: requests,
-            costUSD: nil,
+            costUSD: Self.knownCost(breakdowns?.compactMap(\.costUSD) ?? []),
             modelsUsed: nil,
             modelBreakdowns: breakdowns)
     }
@@ -275,7 +298,8 @@ enum AntigravityLocalReader {
         outputTokens: Int? = nil,
         cacheReadTokens: Int? = nil,
         cacheCreationTokens: Int? = nil,
-        reasoningTokens: Int? = nil) -> [CostUsageDailyReport.ModelBreakdown]?
+        reasoningTokens: Int? = nil,
+        costUSD: Double? = nil) -> [CostUsageDailyReport.ModelBreakdown]?
     {
         var arr = ex ?? []
         if let i = arr.firstIndex(where: { $0.modelName == model }) {
@@ -289,7 +313,7 @@ enum AntigravityLocalReader {
                   let newReason = self.checkedAdd(b.reasoningTokens ?? 0, reasoningTokens ?? 0) else { return nil }
             arr[i] = CostUsageDailyReport.ModelBreakdown(
                 modelName: b.modelName,
-                costUSD: nil,
+                costUSD: b.costUSD.flatMap { prior in costUSD.flatMap { Self.knownCost([prior, $0]) } },
                 totalTokens: newTotal,
                 requestCount: newRequests,
                 inputTokens: newInput,
@@ -300,7 +324,7 @@ enum AntigravityLocalReader {
         } else {
             arr.append(CostUsageDailyReport.ModelBreakdown(
                 modelName: model,
-                costUSD: nil,
+                costUSD: costUSD,
                 totalTokens: tokens,
                 requestCount: requestCount,
                 inputTokens: inputTokens,
@@ -310,5 +334,11 @@ enum AntigravityLocalReader {
                 reasoningTokens: reasoningTokens))
         }
         return arr
+    }
+
+    private static func knownCost(_ costs: [Double]) -> Double? {
+        guard !costs.isEmpty else { return nil }
+        let sum = costs.reduce(0, +)
+        return sum.isFinite ? sum : nil
     }
 }

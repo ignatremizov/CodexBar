@@ -7,8 +7,9 @@ QtObject {
     property Connections routing: Connections {
         target: desktop
         function onWindowRequested(page) {
+            if (page === "popup") return;
             var target = page === "settings" ? root.preferences : root.dashboard;
-            if (page !== "settings") root.dashboard.selectedTab = page === "spending" ? 1 : 0;
+            if (page !== "settings") root.dashboard.selectedTab = page === "activity" ? 2 : page === "spending" ? 1 : 0;
             target.show();
             target.raise();
             target.requestActivate();

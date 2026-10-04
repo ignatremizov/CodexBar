@@ -2,6 +2,10 @@
 import Foundation
 import PackageDescription
 
+/// Explicit headless build/test mode for macOS Command Line Tools installations.
+/// The normal macOS app, widget, and UI tests still require the full Xcode toolchain.
+let cliOnly = ProcessInfo.processInfo.environment["CODEXBAR_CLI_ONLY"] == "1"
+
 let sweetCookieKitPath = "../SweetCookieKit"
 let useLocalSweetCookieKit =
     ProcessInfo.processInfo.environment["CODEXBAR_USE_LOCAL_SWEETCOOKIEKIT"] == "1"
@@ -33,6 +37,7 @@ let package = Package(
         ]
 
         #if os(macOS)
+        if cliOnly { return products }
         products.append(contentsOf: [
             .executable(name: "CodexBar", targets: ["CodexBar"]),
             .executable(name: "CodexBarClaudeWatchdog", targets: ["CodexBarClaudeWatchdog"]),
@@ -177,6 +182,7 @@ let package = Package(
         ]
 
         #if os(macOS)
+        if cliOnly { return targets }
         targets.append(contentsOf: [
             .executableTarget(
                 name: "CodexBarClaudeWatchdog",

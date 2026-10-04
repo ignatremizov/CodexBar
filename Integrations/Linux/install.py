@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 
 REPO = Path(__file__).resolve().parents[2]
@@ -37,6 +38,7 @@ def main():
     parser.add_argument('--cli', type=Path)
     parser.add_argument('--omarchy', action='store_true')
     parser.add_argument('--no-autostart', action='store_true')
+    parser.add_argument('--user-service', action='store_true', help='Install/start a systemd user service and restart it on upgrades')
     parser.add_argument('--provider')
     args = parser.parse_args()
     binary = args.binary.resolve()
@@ -75,10 +77,18 @@ def main():
         settings['showTray'] = False
         settings.setdefault('followOmarchyTheme', True)
     stamp = datetime.datetime.now().strftime('%Y%m%d-%H%M%S-%f')
+    service_mode = args.user_service or (config / 'systemd/user/codexbar.service').exists()
+    destination = Path.home() / '.local/bin/codexbar-linux'
+    service_plan = None
+    if service_mode:
+        import user_service
+        # Validate everything before stopping the app or changing installation.
+        service_plan = user_service.inspect(config, args.no_autostart)
+        service_content = user_service.unit_text(destination, os.environ)
+        user_service.stop_for_install(binary)
     if preferences.exists():
         shutil.copy2(preferences, preferences.with_name(f'linux.json.backup-{stamp}'))
     atomic(preferences, (json.dumps(settings, indent=2) + '\n').encode())
-    destination = Path.home() / '.local/bin/codexbar-linux'
     atomic(destination, binary.read_bytes(), 0o755)
     icon = data / 'icons/hicolor/scalable/apps/codexbar.svg'
     atomic(icon, (REPO / 'Integrations/Linux/icon.svg').read_bytes(), 0o644)
@@ -103,7 +113,9 @@ Exec={quoted(destination)} --spending
 '''
     atomic(data / f'applications/{APP_ID}.desktop', launcher.encode(), 0o644)
     startup_path = config / f'autostart/{APP_ID}.desktop'
-    startup_disabled = args.no_autostart or (startup_path.exists() and 'Hidden=true' in startup_path.read_text())
+    startup_disabled = service_mode or args.no_autostart or (startup_path.exists() and 'Hidden=true' in startup_path.read_text())
+    if service_mode and startup_path.exists():
+        shutil.copy2(startup_path, startup_path.with_name(f'{APP_ID}.desktop.backup-{stamp}'))
     startup = f'''[Desktop Entry]
 Type=Application
 Name=CodexBar
@@ -113,6 +125,13 @@ Terminal=false
 Hidden={'true' if startup_disabled else 'false'}
 '''
     atomic(config / f'autostart/{APP_ID}.desktop', startup.encode(), 0o644)
+    if service_plan:
+        unit, enabled, graphical = service_plan
+        if unit.exists():
+            shutil.copy2(unit, unit.with_name(f'codexbar.service.backup-{stamp}'))
+        atomic(unit, service_content.encode(), 0o600)
+        started = user_service.activate(destination, enabled, graphical)
+        print(f'User service {"running" if started else "installed (no graphical session)"}; start at login: {enabled}')
     if args.omarchy:
         plugin = config / 'omarchy/plugins' / PLUGIN_ID
         if plugin.exists():
@@ -137,4 +156,7 @@ Hidden={'true' if startup_disabled else 'false'}
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        raise SystemExit(str(error)) from error

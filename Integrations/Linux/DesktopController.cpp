@@ -1,4 +1,5 @@
 #include "DesktopController.h"
+#include "UserService.h"
 
 #include <QClipboard>
 #include <QCoreApplication>
@@ -6,6 +7,7 @@
 #include <QDBusConnection>
 #include <QDBusMessage>
 #include <QDBusPendingCall>
+#include <QDBusPendingCallWatcher>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -39,22 +41,67 @@ void stop(QProcess &process) {
 }
 
 DesktopController::DesktopController(const QString &cliOverride, QObject *parent) : QObject(parent) {
-    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, resetText:resetText");
-    m_noticeModel = module(m_engine, ":/Shared/Notifications.js", "transition:transition, summary:summary");
+    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, resetText:resetText, pace:pace, freshness:freshness, metricText:metricText, metricAutoHidden:metricAutoHidden, orderedMetrics:orderedMetrics");
+    m_noticeModel = module(m_engine, ":/Shared/Notifications.js", "transition:transition, delivered:delivered, summary:summary");
     m_noticeState = m_engine.newObject();
     loadSettings(cliOverride);
+    m_snapshots = std::make_unique<UsageSnapshotStore>(
+        QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/codexbar/linux-snapshots.json");
+    m_activity = new CodexActivity(codexHomePath(),
+        QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + "/codexbar/codex-activity.json", this);
+    m_activity->configure(m_settings.value("codexWarmupCLI").toString());
+    connect(m_activity, &CodexActivity::changed, this, &DesktopController::changed);
+    m_warmup = new CodexWarmup(codexHomePath(), QFileInfo(m_configPath).absolutePath() + "/warmup.json", this);
+    m_warmup->configure(m_settings.value("codexWarmupCLI").toString(), m_settings.value("executable").toString(),
+        m_settings.value("codexWarmupModel").toString());
+    connect(m_warmup, &CodexWarmup::changed, this, [this] {
+        if (!warmupBusy()) dispatchUsageJobs();
+        emit changed();
+    });
+    connect(m_warmup, &CodexWarmup::quotaReceived, this, [this](const QString &file, const QByteArray &json) {
+        const UsageTarget target{"codex", file};
+        acceptUsage(target, usageBinding(target), json, false);
+        rebuildEntries();
+    });
+    m_agyWarmup = new AntigravityWarmup(QDir::homePath(), QFileInfo(m_configPath).absolutePath() + "/antigravity-warmup.json", this);
+    m_agyWarmup->configure(m_settings.value("antigravityWarmupCLI").toString(),
+        m_settings.value("antigravityWarmupGeminiModel").toString(), m_settings.value("antigravityWarmupThirdPartyModel").toString());
+    connect(m_agyWarmup, &AntigravityWarmup::changed, this, [this] {
+        if (!warmupBusy()) dispatchUsageJobs();
+        emit changed();
+    });
     loadProviders();
-    connect(&m_poll, &QTimer::timeout, this, &DesktopController::refresh);
+    connect(&m_poll, &QTimer::timeout, this, [this] {
+        auto targets = configuredUsageTargets();
+        targets.erase(std::remove_if(targets.begin(), targets.end(), [this](const UsageTarget &target) {
+            return m_retryAfter.value(usageBinding(target)) > QDateTime::currentMSecsSinceEpoch();
+        }), targets.end());
+        startUsageTargets(targets);
+    });
     m_poll.start(m_settings.value("refreshSeconds").toInt() * 1000);
-    connect(&m_clock, &QTimer::timeout, this, &DesktopController::changed);
+    connect(&m_clock, &QTimer::timeout, this, &DesktopController::rebuildEntries);
+    connect(&m_clock, &QTimer::timeout, this, [this] {
+        if (!m_configBlocked && !warmupBusy()) m_warmup->checkDue();
+        if (!m_configBlocked && !busy()) m_agyWarmup->checkDue();
+    });
     m_clock.start(30000);
+    connect(&m_warmupMonitor, &QTimer::timeout, this, &DesktopController::monitorAutoPingAccounts);
+    connect(&m_warmupMonitor, &QTimer::timeout, this, &DesktopController::monitorAntigravityAutoPing);
+    m_warmupMonitor.start(60 * 60 * 1000);
+    QTimer::singleShot(60000, this, &DesktopController::monitorAutoPingAccounts);
+    QTimer::singleShot(60000, this, &DesktopController::monitorAntigravityAutoPing);
+    rebuildEntries();
     QTimer::singleShot(0, this, &DesktopController::refresh);
 }
 
 DesktopController::~DesktopController() {
-    m_usage.disconnect(this); m_cost.disconnect(this);
-    stop(m_usage); stop(m_cost); stop(m_catalog);
-    for (auto *process : std::as_const(m_parallelUsage)) {
+    delete m_agyWarmup; m_agyWarmup = nullptr;
+    delete m_activity; m_activity = nullptr;
+    delete m_warmup; m_warmup = nullptr;
+    stop(m_catalog);
+    auto processes = m_usageJobs.values();
+    processes.append(m_costJobs.values());
+    for (auto *process : processes) {
         process->disconnect(this);
         stop(*process);
     }
@@ -100,8 +147,15 @@ bool DesktopController::validate(QVariantMap &values) {
         !QStringList{"meters", "icon"}.contains(values.value("trayStyle").toString())) {
         m_configError = "Unsupported display preference."; return false;
     }
-    for (const auto &key : {"allAccounts", "showIdentity", "showCosts", "showStatus", "notifications", "showTray", "refreshOnOpen", "showPace", "warningColors", "followOmarchyTheme"})
+    for (const auto &key : {"allAccounts", "showIdentity", "showCosts", "showStatus", "notifications", "notifyLow", "notifyPace", "notifyReset", "showTray", "refreshOnOpen", "showPace", "warningColors", "followOmarchyTheme"})
         values[key] = values.value(key).toBool();
+    for (const auto &key : {"hiddenMetrics", "metricOrder"}) {
+        const auto list = values.value(key).toStringList();
+        if (list.size() > 512 || std::any_of(list.cbegin(), list.cend(), [](const QString &s) {
+            return s.size() > 240 || s.contains(QRegularExpression("[\\x{0000}-\\x{001f}]"));
+        })) { m_configError = "Invalid metric preferences."; return false; }
+        values[key] = list;
+    }
     const auto authFile = values.value("codexAuthFile").toString().trimmed();
     if (!authFile.isEmpty() && (authFile.contains('/') || authFile.contains('\\') || authFile == "." || authFile == ".." ||
         std::any_of(authFile.begin(), authFile.end(), [](QChar character) {
@@ -110,6 +164,28 @@ bool DesktopController::validate(QVariantMap &values) {
         m_configError = "Codex auth file must be a filename inside CODEX_HOME."; return false;
     }
     values["codexAuthFile"] = authFile;
+    const auto cli = values.value("codexWarmupCLI").toString().trimmed();
+    const auto model = values.value("codexWarmupModel").toString().trimmed();
+    if (cli.isEmpty() || cli.size() > 4096 || cli.contains('\n') || cli.contains(QChar(0)) ||
+        (!model.isEmpty() && !QRegularExpression("^[a-zA-Z0-9_.-]{1,100}$").match(model).hasMatch())) {
+        m_configError = "Enter a Codex executable and a valid warm-up model (or leave model blank)."; return false;
+    }
+    values["codexWarmupCLI"] = cli;
+    values["codexWarmupModel"] = model.isEmpty() ? QString(CodexWarmup::defaultModel) : model;
+    const auto agy = values.value("antigravityWarmupCLI").toString().trimmed();
+    if (agy.isEmpty() || agy.size() > 4096 || agy.contains('\n') || agy.contains(QChar(0))) {
+        m_configError = "Specify the agy executable for Antigravity warm-up."; return false;
+    }
+    values["antigravityWarmupCLI"] = agy;
+    for (const auto &key : {"antigravityWarmupGeminiModel", "antigravityWarmupThirdPartyModel"}) {
+        const auto slug = values.value(key).toString().trimmed();
+        const bool correctFamily = QString(key).contains("Gemini") ? slug.startsWith("gemini-") :
+            slug.startsWith("claude-") || slug.startsWith("gpt-");
+        if (!correctFamily || !QRegularExpression("^[a-z0-9_.-]{1,100}$").match(slug).hasMatch()) {
+            m_configError = "Specify an explicit Antigravity model in the matching Gemini or Claude/GPT family."; return false;
+        }
+        values[key] = slug;
+    }
     return true;
 }
 
@@ -118,7 +194,12 @@ void DesktopController::loadSettings(const QString &cliOverride) {
         {"refreshSeconds", 300}, {"accountIndex", 0}, {"notifyThreshold", 10}, {"allAccounts", false},
         {"showIdentity", false}, {"showCosts", true}, {"showStatus", true}, {"notifications", false}, {"showTray", true}, {"refreshOnOpen", false}, {"providerOrder", QStringList{}},
         {"quotaDisplay", "remaining"}, {"resetDisplay", "countdown"}, {"showPace", true},
-        {"warningColors", true}, {"trayStyle", "meters"}, {"followOmarchyTheme", false}, {"codexAuthFile", ""}};
+        {"notifyLow", true}, {"notifyPace", true}, {"notifyReset", true},
+        {"hiddenMetrics", QStringList{}}, {"metricOrder", QStringList{}},
+        {"warningColors", true}, {"trayStyle", "meters"}, {"followOmarchyTheme", false}, {"codexAuthFile", ""},
+        {"codexWarmupCLI", "codex"}, {"codexWarmupModel", CodexWarmup::defaultModel},
+        {"antigravityWarmupCLI", qEnvironmentVariable("ANTIGRAVITY_CLI_PATH", "agy")},
+        {"antigravityWarmupGeminiModel", "gemini-3.8-flash-medium"}, {"antigravityWarmupThirdPartyModel", "claude-sonnet-4-6"}};
     m_configPath = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/codexbar/linux.json";
     QFile file(m_configPath);
     QVariantMap candidate = m_settings;
@@ -144,6 +225,10 @@ void DesktopController::loadSettings(const QString &cliOverride) {
 
 bool DesktopController::saveSettings(const QVariantMap &changes) {
     if (m_configBlocked) { emit settingsChanged(); return false; }
+    if (warmupBusy() && (changes.contains("codexWarmupCLI") || changes.contains("codexWarmupModel") || changes.contains("executable") ||
+        changes.contains("antigravityWarmupCLI") || changes.contains("antigravityWarmupGeminiModel") || changes.contains("antigravityWarmupThirdPartyModel"))) {
+        m_configError = "Wait for the current ping to finish before changing its settings."; emit settingsChanged(); return false;
+    }
     QVariantMap next = m_settings;
     for (auto it = changes.begin(); it != changes.end(); ++it) {
         if (!next.contains(it.key())) { m_configError = "Unknown setting: " + it.key(); emit settingsChanged(); return false; }
@@ -155,14 +240,20 @@ bool DesktopController::saveSettings(const QVariantMap &changes) {
     for (const auto &key : {"provider", "providerOrder", "source", "executable", "accountIndex", "allAccounts", "showIdentity", "showStatus", "showCosts", "codexAuthFile"})
         queryChanged = queryChanged || next.value(key) != m_settings.value(key);
     m_settings = next; m_configError.clear();
+    m_activity->configure(m_settings.value("codexWarmupCLI").toString());
+    m_agyWarmup->configure(m_settings.value("antigravityWarmupCLI").toString(),
+        m_settings.value("antigravityWarmupGeminiModel").toString(), m_settings.value("antigravityWarmupThirdPartyModel").toString());
+    m_warmup->configure(m_settings.value("codexWarmupCLI").toString(), m_settings.value("executable").toString(),
+        m_settings.value("codexWarmupModel").toString());
     if (queryChanged) {
         ++m_generation;
-        if (m_usage.state() == QProcess::NotRunning) { m_usageBatch = false; m_pendingTargets.clear(); }
-        m_entries.clear(); m_spending.clear(); m_updated = 0; m_costUpdated = 0;
+        m_pendingTargets.clear();
+        m_showAllCodexEntries = false;
+        m_spending.clear(); m_costErrors.clear(); m_costError.clear(); m_costUpdated = 0;
     }
-    m_summary = call(m_usageModel, "summary", {m_engine.toScriptValue(m_entries), m_settings.value("quotaDisplay").toString()}).toString();
-    m_noticeState = m_engine.newObject();
+    if (changes.contains("notifications")) m_noticeState = m_engine.newObject();
     m_poll.start(m_settings.value("refreshSeconds").toInt() * 1000);
+    rebuildEntries();
     emit settingsChanged(); emit changed(); if (queryChanged) refresh();
     return true;
 }
@@ -180,160 +271,12 @@ bool DesktopController::writeSettingsFile(const QVariantMap &settings) {
 }
 
 bool DesktopController::stale() const {
-    return m_updated > 0 && (!m_error.isEmpty() || QDateTime::currentMSecsSinceEpoch() - m_updated >
-        qMax(600000, m_settings.value("refreshSeconds").toInt() * 2000));
+    const auto rows = usageEntries();
+    return std::any_of(rows.cbegin(), rows.cend(), [](const QVariant &row) { return row.toMap().value("stale").toBool(); });
 }
 
 QString DesktopController::updated() const {
     return m_updated ? QDateTime::fromMSecsSinceEpoch(m_updated).toLocalTime().toString("HH:mm") : QString();
-}
-
-void DesktopController::refresh() {
-    if (busy()) return;
-    m_preserveNonCodexForUsageBatch = false;
-    const auto providers = m_settings.value("provider") == "custom" ? m_settings.value("providerOrder").toStringList() :
-        QStringList{m_settings.value("provider").toString()};
-    QList<UsageTarget> targets;
-    targets.reserve(providers.size());
-    for (const auto &provider : providers) {
-        const bool includesCodex = QStringList{"codex", "both", "enabled", "all"}.contains(provider);
-        targets.append({provider, includesCodex ? selectedCodexAuthFile() : QString()});
-    }
-    startUsageTargets(targets);
-}
-
-void DesktopController::startUsageTargets(const QList<UsageTarget> &targets) {
-    if (busy() || targets.isEmpty()) return;
-    m_usageBatch = true; m_batchFailed = false; m_batchEntries.clear();
-    m_pendingTargets = targets;
-    nextProvider();
-}
-
-void DesktopController::nextProvider() {
-    if (m_usage.state() != QProcess::NotRunning) return;
-    if (m_pendingTargets.isEmpty()) return;
-    const auto target = m_pendingTargets.takeFirst();
-    m_currentProvider = target.provider;
-    m_currentCodexAuthFile = target.codexAuthFile;
-    auto selection = m_settings;
-    selection["provider"] = m_currentProvider;
-    if (m_settings.value("provider") == "custom") { selection["accountIndex"] = 0; selection["allAccounts"] = false; }
-    if (m_currentProvider == "codex" && !m_currentCodexAuthFile.isEmpty()) {
-        selection["accountIndex"] = 0;
-        selection["allAccounts"] = false;
-    }
-    auto args = call(m_usageModel, "command", {m_engine.toScriptValue(selection)}).toVariant().toStringList();
-    // Process deadlines and groups are managed here, without a coreutils dependency.
-    args = args.mid(3);
-    auto environment = QProcessEnvironment::systemEnvironment();
-    if (!m_currentCodexAuthFile.isEmpty())
-        environment.insert("CODEX_AUTH_FILE", m_currentCodexAuthFile);
-    probe(m_usage, args, false, environment);
-}
-
-void DesktopController::refreshCosts() {
-    if (costBusy() || !m_settings.value("showCosts").toBool()) return;
-    probe(m_cost, {m_settings.value("executable").toString(), "cost", "--provider", "both", "--format", "json", "--days", "30"}, true);
-}
-
-void DesktopController::probe(QProcess &process, const QStringList &command, bool cost, const QProcessEnvironment &environment) {
-    process.disconnect(this);
-    auto output = std::make_shared<QByteArray>();
-    auto complete = std::make_shared<bool>(false);
-    const int generation = m_generation;
-    auto *deadline = new QTimer(&process);
-    deadline->setSingleShot(true);
-    connect(deadline, &QTimer::timeout, &process, [&process] { stop(process); });
-    auto finish = [this, &process, output, complete, generation, cost, deadline](bool failed) {
-        if (*complete) return;
-        *complete = true; deadline->stop(); deadline->deleteLater();
-        if (generation != m_generation) {
-            if (!cost) {
-                m_usageBatch = false;
-                m_pendingTargets.clear();
-                m_preserveNonCodexForUsageBatch = false;
-            }
-            QTimer::singleShot(0, this, cost ? &DesktopController::refreshCosts : &DesktopController::refresh);
-            return;
-        }
-        output->append(process.readAllStandardOutput());
-        QJSValueList arguments{QString::fromUtf8(*output)};
-        if (!cost) arguments.append(m_settings.value("showIdentity").toBool());
-        const auto parsed = call(m_usageModel, cost ? "costs" : "rows", arguments);
-        const bool invalid = failed || parsed.isError() || !parsed.isArray() || output->size() > 8 * 1024 * 1024;
-        if (cost) {
-            if (invalid) m_costError = "Local spending could not be refreshed. Previous data may be stale.";
-            else { m_spending = parsed.toVariant().toList(); m_costError.clear(); m_costUpdated = QDateTime::currentMSecsSinceEpoch(); }
-        } else {
-            if (invalid) {
-                m_batchFailed = true;
-                if (m_currentProvider == "codex" && !m_currentCodexAuthFile.isEmpty()) {
-                    m_batchEntries.append(m_codexAuthUsageCache.value(m_currentCodexAuthFile));
-                } else {
-                    for (const auto &entry : m_entries) {
-                        if (m_settings.value("provider") != "custom" || entry.toMap().value("provider") == m_currentProvider)
-                            m_batchEntries.append(entry);
-                    }
-                }
-                if (m_settings.value("provider") == "custom" && !std::any_of(m_batchEntries.begin(), m_batchEntries.end(),
-                    [this](const QVariant &entry) { return entry.toMap().value("provider") == m_currentProvider; }))
-                    m_batchEntries.append(QVariantMap{{"provider", m_currentProvider}, {"windows", QVariantList{}},
-                        {"error", "Usage unavailable"}, {"failed", true}});
-            } else {
-                auto rows = parsed.toVariant().toList();
-                if (m_currentProvider == "codex" && !m_currentCodexAuthFile.isEmpty()) {
-                    for (auto &rowValue : rows) {
-                        auto row = rowValue.toMap();
-                        row["accountLabel"] = codexAuthLabel(m_currentCodexAuthFile);
-                        row["authFile"] = m_currentCodexAuthFile;
-                        rowValue = row;
-                    }
-                    m_codexAuthUsageCache[m_currentCodexAuthFile] = rows;
-                    emit codexAuthFilesChanged();
-                }
-                m_batchEntries.append(rows);
-            }
-            if (!m_pendingTargets.isEmpty()) {
-                QTimer::singleShot(0, this, &DesktopController::nextProvider);
-                return;
-            }
-            m_usageBatch = false;
-            if (m_preserveNonCodexForUsageBatch) {
-                QVariantList merged;
-                for (const auto &entry : m_entries) {
-                    if (entry.toMap().value("provider").toString() != "codex") merged.append(entry);
-                }
-                merged.append(m_batchEntries);
-                m_entries = merged;
-                m_preserveNonCodexForUsageBatch = false;
-            } else {
-                m_entries = m_batchEntries;
-            }
-            const auto rows = m_engine.toScriptValue(m_entries);
-            m_summary = call(m_usageModel, "summary", {rows, m_settings.value("quotaDisplay").toString()}).toString();
-            if (m_batchFailed) {
-                m_error = "Some usage could not be refreshed. Previous results may be out of date.";
-                m_noticeState = m_engine.newObject();
-            } else {
-                m_error.clear(); m_updated = QDateTime::currentMSecsSinceEpoch(); updateNotifications(m_entries);
-            }
-        }
-        emit changed();
-    };
-    connect(&process, &QProcess::readyReadStandardOutput, this, [&process, output] {
-        output->append(process.readAllStandardOutput());
-        if (output->size() > 8 * 1024 * 1024) stop(process);
-    });
-    connect(&process, &QProcess::readyReadStandardError, this, [&process] { process.readAllStandardError(); });
-    connect(&process, &QProcess::finished, this, [finish](int, QProcess::ExitStatus status) { finish(status != QProcess::NormalExit); });
-    connect(&process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) finish(true);
-    });
-    process.setChildProcessModifier([] { ::setsid(); });
-    process.setProcessEnvironment(environment);
-    process.start(command.first(), command.mid(1));
-    deadline->start(60000);
-    emit changed();
 }
 
 QString DesktopController::codexHomePath() const {
@@ -364,15 +307,18 @@ QString DesktopController::codexAuthLabel(const QString &fileName) const {
 }
 
 QString DesktopController::codexAuthUsageSummary(const QString &fileName) const {
-    const auto rows = m_codexAuthUsageCache.value(fileName);
+    const auto rows = targetRows({"codex", fileName});
     if (rows.isEmpty()) return {};
     const auto windows = rows.first().toMap().value("windows").toList();
     QStringList parts;
     for (const auto &value : windows.mid(0, 3)) {
         const auto window = value.toMap();
-        const auto label = window.value("label").toString();
         const auto remaining = qBound(0, window.value("remaining").toInt(), 100);
-        parts.append(QString("%1 %2% left").arg(label).arg(remaining));
+        const auto resetsAt = window.value("resetsAt").toString();
+        auto reset = call(m_usageModel, "resetText",
+            {resetsAt, double(QDateTime::currentMSecsSinceEpoch()), QStringLiteral("countdown")}).toString();
+        if (reset == "Reset time unavailable") reset = "Reset unknown";
+        parts.append(QString("%1 · %2% left").arg(reset).arg(remaining));
     }
     return parts.join(" · ");
 }
@@ -388,8 +334,14 @@ QVariantList DesktopController::codexAuthFiles() const {
         const bool isSelected = QFileInfo(selected).isAbsolute()
             ? QFileInfo(selected).absoluteFilePath() == entry.absoluteFilePath()
             : name == selected;
+        QVariant remaining;
+        const auto rows = targetRows({"codex", name});
+        if (!rows.isEmpty()) {
+            const auto windows = rows.first().toMap().value("windows").toList();
+            if (!windows.isEmpty()) remaining = windows.first().toMap().value("remaining");
+        }
         result.append(QVariantMap{{"file", name}, {"label", codexAuthLabel(name)}, {"selected", isSelected},
-            {"usageSummary", codexAuthUsageSummary(name)}});
+            {"usageSummary", codexAuthUsageSummary(name)}, {"remaining", remaining}});
     }
     return result;
 }
@@ -401,10 +353,12 @@ QVariantList DesktopController::usageEntries() const {
     if (!includesCodex) return m_entries;
 
     QVariantList result;
-    for (const auto &value : codexAuthFiles()) {
+    const auto accounts = codexAuthFiles();
+    if (accounts.isEmpty()) return m_entries;
+    for (const auto &value : accounts) {
         const auto account = value.toMap();
         const auto fileName = account.value("file").toString();
-        auto rows = m_codexAuthUsageCache.value(fileName);
+        auto rows = targetRows({"codex", fileName});
         if (rows.isEmpty()) {
             result.append(QVariantMap{
                 {"provider", "codex"},
@@ -412,6 +366,8 @@ QVariantList DesktopController::usageEntries() const {
                 {"authFile", fileName},
                 {"selected", account.value("selected")},
                 {"windows", QVariantList{}},
+                {"metrics", QVariantList{}},
+                {"details", QVariantList{}},
                 {"error", "Not checked yet"},
                 {"failed", false},
             });
@@ -438,136 +394,80 @@ bool DesktopController::isDiscoveredCodexAuthFile(const QString &fileName) const
     return false;
 }
 
-bool DesktopController::checkCodexAuthFile(const QString &fileName) {
-    if (busy() || !isDiscoveredCodexAuthFile(fileName)) return false;
-    auto next = m_settings;
-    next["codexAuthFile"] = fileName;
-    if (!writeSettingsFile(next)) { emit settingsChanged(); return false; }
-    m_settings = next;
-    m_configError.clear();
-    ++m_generation;
-    m_updated = 0; m_error.clear();
-    m_preserveNonCodexForUsageBatch = true;
-    emit settingsChanged(); emit codexAuthFilesChanged(); emit changed();
-    startUsageTargets({UsageTarget{"codex", fileName}});
+QVariantList DesktopController::codexWarmupAccounts() const {
+    auto accounts = codexAuthFiles();
+    for (auto &value : accounts) {
+        auto account = value.toMap();
+        const auto state = m_warmup->state(account.value("file").toString());
+        for (auto it = state.cbegin(); it != state.cend(); ++it) account[it.key()] = it.value();
+        value = account;
+    }
+    return accounts;
+}
+
+QVariantMap DesktopController::codexWarmupState(const QString &file) const { return m_warmup->state(file); }
+
+bool DesktopController::pingCodexAccount(const QString &file) {
+    return !m_configBlocked && !busy() && isDiscoveredCodexAuthFile(file) && m_warmup->ping(file);
+}
+
+bool DesktopController::setCodexAutoPing(const QString &file, bool enabled) {
+    if (m_configBlocked || busy() || !isDiscoveredCodexAuthFile(file)) return false;
+    if (!m_warmup->setEnabled(file, enabled)) return false;
+    m_warmup->observe(file, targetRows({"codex", file}));
     return true;
 }
 
-bool DesktopController::checkAllCodexAuthFiles() {
-    if (busy()) return false;
-    const auto accounts = codexAuthFiles();
-    if (accounts.isEmpty()) return false;
-    m_parallelUsageFailed = false;
-    for (const auto &entry : accounts)
-        startCodexAuthProbe(entry.toMap().value("file").toString());
-    emit changed();
-    return true;
-}
-
-void DesktopController::startCodexAuthProbe(const QString &fileName) {
-    auto selection = m_settings;
-    selection["provider"] = "codex";
-    selection["accountIndex"] = 0;
-    selection["allAccounts"] = false;
-    auto args = call(m_usageModel, "command", {m_engine.toScriptValue(selection)}).toVariant().toStringList().mid(3);
-    if (args.isEmpty()) {
-        m_parallelUsageFailed = true;
+void DesktopController::monitorAutoPingAccounts() {
+    if (m_configBlocked) return;
+    if (warmupBusy()) {
+        QTimer::singleShot(60000, this, &DesktopController::monitorAutoPingAccounts);
         return;
     }
-
-    auto *process = new QProcess(this);
-    m_parallelUsage.insert(process);
-    auto output = std::make_shared<QByteArray>();
-    auto *deadline = new QTimer(process);
-    deadline->setSingleShot(true);
-    connect(deadline, &QTimer::timeout, process, [process] { stop(*process); });
-    connect(process, &QProcess::readyReadStandardOutput, this, [process, output] {
-        output->append(process->readAllStandardOutput());
-        if (output->size() > 8 * 1024 * 1024) stop(*process);
-    });
-    connect(process, &QProcess::readyReadStandardError, this, [process] { process->readAllStandardError(); });
-
-    auto finish = [this, process, output, fileName, deadline](bool failed) {
-        if (!m_parallelUsage.contains(process)) return;
-        deadline->stop();
-        output->append(process->readAllStandardOutput());
-        QJSValueList arguments{QString::fromUtf8(*output), m_settings.value("showIdentity").toBool()};
-        const auto parsed = call(m_usageModel, "rows", arguments);
-        const bool invalid = failed || parsed.isError() || !parsed.isArray() || output->size() > 8 * 1024 * 1024;
-        if (invalid) {
-            m_parallelUsageFailed = true;
-        } else {
-            auto rows = parsed.toVariant().toList();
-            for (auto &rowValue : rows) {
-                auto row = rowValue.toMap();
-                row["accountLabel"] = codexAuthLabel(fileName);
-                row["authFile"] = fileName;
-                rowValue = row;
-            }
-            m_codexAuthUsageCache[fileName] = rows;
-        }
-        m_parallelUsage.remove(process);
-        process->deleteLater();
-        emit codexAuthFilesChanged();
-        if (m_parallelUsage.isEmpty()) finishParallelCodexAuthChecks();
-        else emit changed();
-    };
-    connect(process, &QProcess::finished, this, [finish](int, QProcess::ExitStatus status) {
-        finish(status != QProcess::NormalExit);
-    });
-    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) finish(true);
-    });
-
-    auto environment = QProcessEnvironment::systemEnvironment();
-    environment.insert("CODEX_AUTH_FILE", fileName);
-    process->setProcessEnvironment(environment);
-    process->setChildProcessModifier([] { ::setsid(); });
-    process->start(args.first(), args.mid(1));
-    deadline->start(60000);
-}
-
-void DesktopController::finishParallelCodexAuthChecks() {
-    QVariantList merged;
-    for (const auto &entry : m_entries) {
-        if (entry.toMap().value("provider").toString() != "codex") merged.append(entry);
-    }
-    for (const auto &entry : codexAuthFiles())
-        merged.append(m_codexAuthUsageCache.value(entry.toMap().value("file").toString()));
-    m_entries = merged;
-    const auto rows = m_engine.toScriptValue(m_entries);
-    m_summary = call(m_usageModel, "summary", {rows, m_settings.value("quotaDisplay").toString()}).toString();
-    if (m_parallelUsageFailed) {
-        m_error = "Some Codex accounts could not be checked. Previous results may be out of date.";
-    } else {
-        m_error.clear();
-        m_updated = QDateTime::currentMSecsSinceEpoch();
-        updateNotifications(m_entries);
-    }
-    emit changed();
+    QSet<QString> discovered;
+    for (const auto &account : codexAuthFiles()) discovered.insert(account.toMap().value("file").toString());
+    QList<UsageTarget> targets;
+    for (const auto &file : m_warmup->monitoredFiles())
+        if (discovered.contains(file) && !checkingCodexAuthFile(file)) targets.append({"codex", file});
+    if (!targets.isEmpty()) startUsageTargets(targets);
 }
 
 void DesktopController::updateNotifications(const QVariantList &entries) {
     const auto result = call(m_noticeModel, "transition", {m_noticeState, m_engine.toScriptValue(entries),
-        m_settings.value("notifyThreshold").toInt()});
+        m_settings.value("notifyThreshold").toInt(), m_engine.toScriptValue(QVariantMap{
+            {"low", m_settings.value("notifyLow")}, {"pace", m_settings.value("notifyPace")}, {"reset", m_settings.value("notifyReset")}})});
     if (result.isError()) return;
     m_noticeState = result.property("state");
     if (!m_settings.value("notifications").toBool()) return;
     for (const auto &item : result.property("events").toVariant().toList()) {
-        auto event = item.toMap();
+        const auto event = item.toMap();
+        const auto id = event.value("id").toString();
+        if (m_pendingNotices.contains(id)) continue;
+        m_pendingNotices.insert(id);
         auto message = QDBusMessage::createMethodCall("org.freedesktop.Notifications", "/org/freedesktop/Notifications",
             "org.freedesktop.Notifications", "Notify");
         message.setArguments({"CodexBar", uint(0), "codexbar", "CodexBar · " + event.value("provider").toString(),
-            event.value("message").toString(), QStringList(), QVariantMap(), 8000});
-        QDBusConnection::sessionBus().asyncCall(message);
+            (event.value("accountLabel").toString() + " · " + event.value("message").toString()).toHtmlEscaped(),
+            QStringList(), QVariantMap(), 8000});
+        auto *watcher = new QDBusPendingCallWatcher(QDBusConnection::sessionBus().asyncCall(message), this);
+        connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, watcher, event, id] {
+            m_pendingNotices.remove(id);
+            if (!watcher->isError() && !watcher->reply().arguments().isEmpty())
+                m_noticeState = call(m_noticeModel, "delivered", {m_noticeState, m_engine.toScriptValue(event)});
+            watcher->deleteLater();
+        });
     }
 }
 
 void DesktopController::copySummary() {
-    QGuiApplication::clipboard()->setText(call(m_noticeModel, "summary", {m_engine.toScriptValue(m_entries)}).toString());
+    QGuiApplication::clipboard()->setText(call(m_noticeModel, "summary", {m_engine.toScriptValue(usageEntries())}).toString());
 }
 
 void DesktopController::showWindow(const QString &page) {
+    if (page == "activity") {
+        const auto state = m_activity->state(QFileInfo(selectedCodexAuthFile()).fileName());
+        if (state.value("lastSuccessAt").toLongLong() <= 0 || state.value("stale").toBool()) refreshAccountActivity();
+    }
     if (page == "spending" && QDateTime::currentMSecsSinceEpoch() - m_costUpdated > 300000) refreshCosts();
     if (page == "usage" && m_settings.value("refreshOnOpen").toBool()) refresh();
     emit windowRequested(page);
@@ -590,12 +490,19 @@ QJsonObject DesktopController::snapshot() const {
             windows.append(QJsonObject::fromVariantMap(window));
         }
         compact.append(QJsonObject{{"provider", row.value("provider").toString()},
+            {"accountKey", row.value("accountKey").toString()},
+            {"lastSuccessAt", double(row.value("lastSuccessAt").toLongLong())},
+            {"lastAttemptAt", double(row.value("lastAttemptAt").toLongLong())},
+            {"stale", row.value("stale").toBool()}, {"restored", row.value("restored").toBool()},
+            {"checking", row.value("checking").toBool()},
+            {"metrics", QJsonArray::fromVariantList(row.value("metrics").toList())},
             {"windows", windows},
             {"error", row.value("error").toString()}});
     }
     return {{"schemaVersion", 1}, {"pid", QCoreApplication::applicationPid()}, {"summary", m_summary},
         {"entries", compact}, {"quotaDisplay", m_settings.value("quotaDisplay").toString()}, {"busy", busy()}, {"stale", stale()}, {"error", m_error},
-        {"updated", updated()}, {"costBusy", costBusy()}, {"costProviders", m_spending.size()}, {"costError", m_costError}};
+        {"updated", updated()}, {"costBusy", costBusy()}, {"costProviders", m_spending.size()}, {"costError", m_costError},
+        {"activityBusy", activityBusy()}};
 }
 
 bool DesktopController::listen(const QString &socketPath) {
@@ -622,7 +529,7 @@ bool DesktopController::listen(const QString &socketPath) {
                     response = {{"ok", ok}, {"enabled", launchAtLogin()}};
                 }
                 else if (command == "refresh") { refresh(); refreshCosts(); }
-                else if (command == "settings" || command == "usage" || command == "spending") showWindow(command);
+                else if (command == "settings" || command == "usage" || command == "spending" || command == "activity" || command == "popup") showWindow(command);
                 else if (command == "configure" && request.value("settings").isObject()) {
                     const bool ok = saveSettings(request.value("settings").toObject().toVariantMap());
                     response = {{"ok", ok}, {"error", m_configError}};
@@ -669,6 +576,7 @@ void DesktopController::loadProviders() {
 }
 
 bool DesktopController::launchAtLogin() const {
+    if (UserService::installed()) return UserService::enabled();
     QFile file(QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) +
         "/autostart/com.steipete.CodexBar.desktop");
     if (!file.open(QIODevice::ReadOnly)) return false;
@@ -676,6 +584,11 @@ bool DesktopController::launchAtLogin() const {
 }
 
 bool DesktopController::setLaunchAtLogin(bool enabled) {
+    if (UserService::installed()) {
+        const bool ok = UserService::setEnabled(enabled);
+        m_configError = ok ? QString() : QString("Cannot update codexbar.service login startup.");
+        emit settingsChanged(); return ok;
+    }
     const auto path = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) +
         "/autostart/com.steipete.CodexBar.desktop";
     QDir().mkpath(QFileInfo(path).absolutePath());

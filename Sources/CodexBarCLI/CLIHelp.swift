@@ -123,7 +123,7 @@ extension CodexBarCLI {
 
         Description:
           Print local token cost usage from Claude/Codex native logs plus supported pi and OMP sessions.
-          Antigravity token history is also read locally, with dollar costs left unknown.
+          Antigravity history is local; known model rates produce API-equivalent estimates, not subscription charges.
           Local readers need no web or provider CLI access; Cursor uses its authenticated dashboard API.
           Use --refresh to bypass cached scan results.
           Use --breakdown with Claude text output to show daily and model details.

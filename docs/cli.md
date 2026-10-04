@@ -42,6 +42,16 @@ tar -xzf CodexBarCLI-v0.17.0-macos-x86_64.tar.gz
 ```
 
 ## Build
+
+On macOS with only Command Line Tools installed, use
+`CODEXBAR_CLI_ONLY=1 swift build --product CodexBarCLI --jobs 2`.
+The same environment flag enables the portable Swift test targets without the
+macOS app/UI targets, but running those tests still requires a toolchain with the
+`Testing` module (not included in some Command Line Tools installations).
+The default package is unchanged; building and packaging the menu bar app and
+widget still requires full Xcode. CLI-only mode does not build the native
+named-account dashboard, account activity, or warm-up controls.
+
 - `./Scripts/package_app.sh` (or `./Scripts/compile_and_run.sh`) bundles `CodexBarCLI` into `CodexBar.app/Contents/Helpers/CodexBarCLI`.
 - Standalone: `swift build -c release --product CodexBarCLI` (binary at `./.build/release/CodexBarCLI`).
 - Dependencies: Swift 6.2+, Commander package (`https://github.com/steipete/Commander`).
@@ -70,7 +80,7 @@ See `docs/configuration.md` for the schema.
     `--format text|json`, and treats `toon` like any other unrecognized value.
 - `codexbar cost` prints token cost usage for Claude, Codex, Cursor, and Antigravity.
   - Claude and Codex are scanned from local session logs without web/CLI access.
-  - Antigravity reads supported local token history without web, provider CLI, or credential access. It does not estimate dollar costs; unsupported timestamps and incomplete histories remain unavailable (see `docs/antigravity.md`). The same provider selection applies to `serve /cost` and dashboard cost collection.
+  - Antigravity reads supported local token history without provider CLI or credential access. Known public model rates produce API-equivalent dollar estimates; unknown prices remain unknown, and unsupported timestamps or incomplete histories remain unavailable (see `docs/antigravity.md`). Only the public pricing catalog may be fetched. The same provider selection applies to `serve /cost` and dashboard cost collection.
     Text output labels this as token history and distinguishes unavailable or incomplete history from a complete period with no recorded usage.
   - Cursor is fetched from the cookie-authenticated cursor.com dashboard API (macOS only; see `docs/cursor.md`) and honors the configured cookie source: a non-empty Manual header is required and forwarded, while Off fails explicitly instead of silently omitting Cursor.
   - `--format text|json` (default: text). `--json` includes the same cost concepts as Settings → Usage & Spend (token mix, `provenance`, coverage), but it is not the dashboard Export JSON schema. CLI places mix fields under each provider's `totals` and emits `provenance`/`coverage` on that provider object; Export JSON nests `tokenMix`, `provenance`, and `coverage` under `groups[]`.

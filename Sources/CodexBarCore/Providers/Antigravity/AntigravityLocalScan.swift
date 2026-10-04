@@ -114,6 +114,42 @@ extension AntigravityLocalReader {
         var isComplete = true
     }
 
+    /// IDE, CLI, and ACP stores all live under antigravity* directories. Discovery
+    /// shares the scan budget; unreadable roots must not become a false empty report.
+    static func conversationRoots(context: Context, budget: Budget) throws -> Discovery {
+        var result = Discovery(paths: context.databaseRoots)
+        let gemini = AntigravityOfflineStore.geminiHomeDirectory(home: context.home, env: context.environment)
+        do {
+            let values = try gemini.resourceValues(forKeys: [.isDirectoryKey])
+            guard values.isDirectory == true else { result.isComplete = false; return result }
+        } catch {
+            if (error as NSError).code != NSFileReadNoSuchFileError { result.isComplete = false }
+            return result
+        }
+        var listingFailed = false
+        guard let enumerator = FileManager.default.enumerator(
+            at: gemini,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsSubdirectoryDescendants],
+            errorHandler: { _, _ in listingFailed = true; return false })
+        else { result.isComplete = false; return result }
+        while let url = enumerator.nextObject() as? URL {
+            try budget.check()
+            budget.statistics.directoryEntries += 1
+            guard budget.statistics.directoryEntries <= budget.limits.directoryEntries
+            else { throw ScanFailure.exhausted }
+            guard url.lastPathComponent.hasPrefix("antigravity") else { continue }
+            do {
+                guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { continue }
+                result.paths.append(url.appendingPathComponent("conversations", isDirectory: true))
+            } catch { result.isComplete = false }
+        }
+        var seen = Set<String>()
+        result.isComplete = result.isComplete && !listingFailed
+        result.paths = result.paths.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        return result
+    }
+
     static func discover(roots: [URL], extension suffix: String, budget: Budget) throws -> Discovery {
         var result = Discovery()
         for root in roots {

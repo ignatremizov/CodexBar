@@ -10,6 +10,10 @@
 class AccountActionsTest : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() {
+        // Never discover native keyring credentials from a synthetic home.
+        qputenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/codexbar-account-test-bus");
+    }
     void onlySupportedActionsReachTheTerminal() {
         QTemporaryDir temporary;
         QVERIFY(temporary.isValid());
@@ -85,7 +89,7 @@ private slots:
             "  done\n" +
             "  printf '%s\\n' \"${CODEX_AUTH_FILE:-<unset>}\" >> \"$CODEX_AUTH_TEST_LOG\"\n" +
             "  if [ -n \"${CODEX_AUTH_TEST_DELAY:-}\" ]; then sleep \"$CODEX_AUTH_TEST_DELAY\"; fi\n" +
-            "  printf '[{\"provider\":\"%s\",\"usage\":{\"primary\":{\"usedPercent\":25,\"windowMinutes\":300}}}]\\n' \"$provider\"\n" +
+            "  printf '[{\"provider\":\"%s\",\"usage\":{\"primary\":{\"usedPercent\":25,\"windowMinutes\":300,\"resetsAt\":\"2030-01-01T00:00:00Z\"}}}]\\n' \"$provider\"\n" +
             "elif [ \"$1\" = config ]; then printf '[]'; fi\n";
         QCOMPARE(cli.write(script), qint64(script.size()));
         cli.close();
@@ -103,6 +107,15 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!controller.busy(), 3000);
         QCOMPARE(controller.entries().size(), 1);
         QCOMPARE(controller.entries().first().toMap().value("accountLabel").toString(), QString("office"));
+        const auto codexAccounts = controller.codexAuthFiles();
+        const auto officeAccount = std::find_if(codexAccounts.begin(), codexAccounts.end(), [](const QVariant &entry) {
+            return entry.toMap().value("file").toString() == "auth-office.json";
+        });
+        QVERIFY(officeAccount != codexAccounts.end());
+        const auto officeSummary = officeAccount->toMap().value("usageSummary").toString();
+        QVERIFY(officeSummary.startsWith("Resets in "));
+        QVERIFY(officeSummary.endsWith(" · 75% left"));
+        QCOMPARE(officeAccount->toMap().value("remaining").toInt(), 75);
 
         qputenv("CODEX_AUTH_TEST_DELAY", "0.7");
         QElapsedTimer checkAllElapsed;

@@ -51,3 +51,8 @@ test-live:
 
 release:
 	./Scripts/package_app.sh release
+
+.PHONY: install-linux
+JOBS ?= 4
+install-linux:
+	python3 Integrations/Linux/build_and_install.py --jobs $(JOBS)

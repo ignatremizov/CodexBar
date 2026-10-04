@@ -27,6 +27,7 @@ extension StatusItemController {
             "primary=\(primaryProvider?.rawValue ?? "nil")",
             "iconStyle=\(self.store.iconStyle.rawValue)",
             "showUsed=\(self.settings.usageBarsShowUsed ? "1" : "0")",
+            "appMark=\(self.settings.menuBarShowsAppMark ? "1" : "0")",
             "brandPercent=\(showBrandPercent ? "1" : "0")",
             "hideCritters=\(self.settings.menuBarHidesCritters ? "1" : "0")",
             "needsAnimation=\(self.needsMenuBarIconAnimation() ? "1" : "0")",

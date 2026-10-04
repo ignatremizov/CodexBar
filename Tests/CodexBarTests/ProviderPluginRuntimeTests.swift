@@ -7,6 +7,42 @@ import Testing
 
 struct ProviderPluginRuntimeTests {
     @Test(arguments: Self.labelValidationEngines)
+    func `numeric detail fields survive the plugin boundary without display-string parsing`(
+        engine: ProviderPluginEngineKind) async throws
+    {
+        let runtime = try ProviderPluginRuntime(source: Self.plugin(fetchBody: """
+        return {details: [{rows: [
+          {id: 'zero-balance', label: 'Balance', value: 'localized text', usageValue: 0},
+          {id: 'budget', label: 'Budget', value: 'localized text', usageValue: 12.5, progress: {used: 12.5, total: 10}}
+        ]}]};
+        """), engine: engine)
+        let snapshot = try await runtime.fetchUsage(secrets: ["TEST_KEY": "fixture"])
+        #expect(try snapshot.details == [ProviderDetailSection(rows: [
+            .init(id: "zero-balance", label: "Balance", value: "localized text", usageValue: 0),
+            .init(
+                id: "budget",
+                label: "Budget",
+                value: "localized text",
+                progress: .init(used: 12.5, total: 10),
+                usageValue: 12.5),
+        ])])
+    }
+
+    @Test(arguments: [
+        "usageValue: NaN", "usageValue: Infinity", "usageValue: '12'", "usageValue: true",
+        "id: 12", "progress: []", "progress: {used: 1, total: 0}",
+        "progress: {used: NaN, total: 1}", "progress: {used: 1, total: '2'}",
+    ])
+    func `invalid numeric detail fields fail rather than becoming misleading values`(fields: String) async throws {
+        let runtime = try ProviderPluginRuntime(source: Self.plugin(fetchBody: """
+        return {details: [{rows: [{label: 'metric', value: 'text', \(fields)}]}]};
+        """))
+        await #expect(throws: ProviderPluginError.self) {
+            _ = try await runtime.fetchUsage(secrets: ["TEST_KEY": "fixture"])
+        }
+    }
+
+    @Test(arguments: Self.labelValidationEngines)
     func `detail label checks reject nonstrings without coercion`(engine: ProviderPluginEngineKind) async throws {
         let runtime = try ProviderPluginRuntime(source: Self.plugin(fetchBody: """
         const values = [undefined, null, true, 42, [], {}, { toString() { throw new Error("coerced"); } }];

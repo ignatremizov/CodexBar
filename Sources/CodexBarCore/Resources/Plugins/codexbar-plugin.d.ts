@@ -70,9 +70,12 @@ interface CodexBarIdentitySnapshot {
 }
 
 interface CodexBarDetailRow {
+  id?: string | null;
   label: string;
   value: string;
   secondaryValue?: string | null;
+  usageValue?: number | null;
+  progress?: { used: number; total: number } | null;
 }
 
 interface CodexBarDetailChart {

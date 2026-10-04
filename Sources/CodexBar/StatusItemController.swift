@@ -159,6 +159,9 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
     var mergedMenu: NSMenu?
     var providerMenus: [ProviderInstanceID: NSMenu] = [:]
     var fallbackMenu: NSMenu?
+    var namedQuotaPopup: NamedQuotaPopupController?
+    weak var namedQuotaAnchorButton: NSStatusBarButton?
+    weak var namedQuotaDetailsMenu: NSMenu?
     var menuAppearanceObserver: StatusMenuAppearanceObserver?
     var openMenus: [ObjectIdentifier: NSMenu] = [:]
     var menuRefreshTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
@@ -518,6 +521,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         self.observeIconPerfRefreshCycleChanges()
         self.observeDebugForceAnimation()
         self.observeSettingsChanges()
+        self.observeNamedQuotaAvailability()
         self.observeUpdaterChanges()
         self.observeManagedCodexCoordinatorChanges()
         self.observeCloudSyncChanges()
@@ -761,6 +765,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         #if DEBUG
         guard !self.isReleasedForTesting else { return }
         #endif
+        self.namedQuotaPopup?.hide()
         self.statusItem.menu = nil
         self.statusBar.removeStatusItem(self.statusItem)
         self.statusItem = Self.makeStatusItem(
@@ -829,16 +834,6 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         }
     }
 
-    private func attachMenus() {
-        if self.mergedMenu == nil {
-            self.mergedMenu = self.makeMenu()
-        }
-        if self.statusItem.menu !== self.mergedMenu {
-            self.statusItem.menu = self.mergedMenu
-        }
-        self.prepareAttachedClosedMenusIfNeeded()
-    }
-
     private func attachMenus(fallback: UsageProvider? = nil) {
         for provider in UsageProvider.allCases {
             // Only access/create the status item if it's actually needed
@@ -852,10 +847,12 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
                         self.providerMenus[provider.instanceID] = self.makeMenu(for: provider)
                     }
                     let menu = self.providerMenus[provider.instanceID]
+                    if self.configureNamedQuotaRoute(item, provider: provider) { continue }
                     if item.menu !== menu {
                         item.menu = menu
                     }
                 } else if fallback == provider {
+                    self.configureNamedQuotaRoute(item, provider: provider)
                     if self.fallbackMenu == nil {
                         self.fallbackMenu = self.makeMenu(for: nil)
                     }
@@ -906,6 +903,7 @@ final class StatusItemController: NSObject, NSMenuDelegate, StatusItemControllin
         }
 
         guard let item = self.statusItems.removeValue(forKey: instanceID) else { return }
+        if item.button === self.namedQuotaAnchorButton { self.namedQuotaPopup?.hide() }
         item.menu = nil
         self.lastAppliedProviderIconRenderSignatures.removeValue(forKey: instanceID)
         self.statusBar.removeStatusItem(item)
@@ -1014,6 +1012,28 @@ extension StatusItemController {
         let visibleProviders = self.settings.orderedFirstPartyProviders().filter { self.isVisible($0) }
         guard let providerOffset = visibleProviders.firstIndex(of: provider) else { return nil }
         return Self.mergedLegacyDefaultItemIndex + 1 + providerOffset
+    }
+
+    private func attachMenus() {
+        if self.mergedMenu == nil {
+            self.mergedMenu = self.makeMenu()
+        }
+        if self.configureNamedQuotaRoute(self.statusItem, provider: nil) {
+            self.prepareAttachedClosedMenusIfNeeded()
+            return
+        }
+        if self.statusItem.menu !== self.mergedMenu {
+            self.statusItem.menu = self.mergedMenu
+        }
+        self.prepareAttachedClosedMenusIfNeeded()
+    }
+
+    func updateNamedQuotaRouting() {
+        if self.shouldMergeIcons {
+            self.attachMenus()
+        } else {
+            self.attachMenus(fallback: self.fallbackProvider)
+        }
     }
 
     func refreshExistingStatusItemsForVisibilityRecovery() {

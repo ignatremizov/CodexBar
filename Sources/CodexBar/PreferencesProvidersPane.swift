@@ -76,7 +76,8 @@ struct ProvidersPane: View {
             onRefresh: {
                 self.triggerRefresh(for: self.provider)
             },
-            showsSupplementarySettingsContent: self.codexAccountsSectionState(for: self.provider) != nil,
+            showsSupplementarySettingsContent: self.codexAccountsSectionState(for: self.provider) != nil ||
+                (self.provider == .antigravity && self.store.namedCodexAccounts != nil),
             supplementarySettingsContent: {
                 if let state = self.codexAccountsSectionState(for: self.provider) {
                     CodexAccountsSectionView(
@@ -104,6 +105,12 @@ struct ProvidersPane: View {
                                 await self.addManagedCodexAccount()
                             }
                         })
+                    if let model = self.store.namedCodexAccounts {
+                        PreferencesNamedAccountsSection(model: model, hidePersonalInfo: self.settings.hidePersonalInfo)
+                    }
+                }
+                if self.provider == .antigravity, let model = self.store.namedCodexAccounts {
+                    PreferencesAntigravityWarmupSection(model: model)
                 }
             })
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

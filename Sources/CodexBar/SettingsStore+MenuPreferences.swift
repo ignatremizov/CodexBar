@@ -2,16 +2,24 @@ import CodexBarCore
 import Foundation
 
 enum MenuBarIconStyle: String, CaseIterable {
+    case appMark
     case critters
     case bars
     case iconAndPercent
 
     var label: String {
         switch self {
+        case .appMark: "CodexBar"
         case .critters: L("menu_bar_style_critters")
         case .bars: L("menu_bar_style_bars")
         case .iconAndPercent: L("menu_bar_style_icon_percent")
         }
+    }
+
+    static func resolve(appMark: Bool, brandPercent: Bool, hideCritters: Bool) -> Self {
+        if appMark { return .appMark }
+        if brandPercent { return .iconAndPercent }
+        return hideCritters ? .bars : .critters
     }
 }
 
@@ -125,13 +133,16 @@ extension String {
 extension SettingsStore {
     var menuBarIconStyle: MenuBarIconStyle {
         get {
-            if self.menuBarShowsBrandIconWithPercent {
-                return .iconAndPercent
-            }
-            return self.menuBarHidesCritters ? .bars : .critters
+            MenuBarIconStyle.resolve(
+                appMark: self.menuBarShowsAppMark,
+                brandPercent: self.menuBarShowsBrandIconWithPercent,
+                hideCritters: self.menuBarHidesCritters)
         }
         set {
+            self.menuBarShowsAppMark = newValue == .appMark
             switch newValue {
+            case .appMark:
+                self.menuBarShowsBrandIconWithPercent = false
             case .critters:
                 self.menuBarShowsBrandIconWithPercent = false
                 self.menuBarHidesCritters = false

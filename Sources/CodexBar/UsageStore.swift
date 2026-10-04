@@ -345,6 +345,9 @@ final class UsageStore {
     @ObservationIgnored var providerSpecs: [UsageProvider: ProviderSpec] = [:]
     @ObservationIgnored let providerMetadata: [UsageProvider: ProviderMetadata]
     @ObservationIgnored var providerRuntimes: [ProviderInstanceID: any ProviderRuntime] = [:]
+    /// Named auth-file tools are separate from managed/system-account selection.
+    /// Ordinary store tests never construct their filesystem-backed dependencies.
+    var namedCodexAccounts: CodexNamedAccountsModel?
     @ObservationIgnored var providerRefreshCoordinator = ProviderRefreshCoordinator<ProviderInstanceID>()
     @ObservationIgnored var providerRefreshPublicationContexts:
         [ProviderInstanceID: ProviderRefreshPublicationContext] = [:]
@@ -488,6 +491,7 @@ final class UsageStore {
         historicalUsageHistoryStore: HistoricalUsageHistoryStore = HistoricalUsageHistoryStore(),
         planUtilizationHistoryStore: PlanUtilizationHistoryStore? = nil,
         codexAccountUsageSnapshotStore: (any CodexAccountUsageSnapshotStoring)? = nil,
+        namedAccountTools: CodexNamedAccountsModel? = nil,
         sessionQuotaNotifier: any SessionQuotaNotifying = SessionQuotaNotifier(),
         startupBehavior: StartupBehavior = .automatic,
         environmentBase: [String: String] = ProcessInfo.processInfo.environment,
@@ -553,7 +557,11 @@ final class UsageStore {
             geminiBinary: nil,
             effectivePATH: PathBuilder.effectivePATH(purposes: [.rpc, .tty, .nodeTooling]),
             loginShellPATH: LoginShellPathCache.shared.current?.joined(separator: ":"))
+        self.namedCodexAccounts = namedAccountTools
         guard self.startupBehavior.automaticallyStartsBackgroundWork else { return }
+        if self.namedCodexAccounts == nil, !TestProcessSafety.isRunning, !CodexCredentialFileAccess.isTestContext {
+            self.namedCodexAccounts = try? NativeAccountToolsFactory.namedAccounts(environment: environmentBase)
+        }
         self.hydrateCachedTokenSnapshots()
         self.startSharedSpendDashboardPublication()
         self.detectVersions()

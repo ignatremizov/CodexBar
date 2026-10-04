@@ -309,6 +309,14 @@ extension SettingsStore {
         }
     }
 
+    var menuBarShowsAppMark: Bool {
+        get { self.defaultsState.menuBarShowsAppMark }
+        set {
+            self.defaultsState.menuBarShowsAppMark = newValue
+            self.userDefaults.set(newValue, forKey: "menuBarShowsAppMark")
+        }
+    }
+
     var menuBarShowsBrandIconWithPercent: Bool {
         get { self.defaultsState.menuBarShowsBrandIconWithPercent }
         set {

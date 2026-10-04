@@ -50,7 +50,7 @@ public enum AntigravityProviderDescriptor {
                 ]),
             tokenCost: ProviderTokenCostConfig(
                 supportsTokenCost: true,
-                noDataMessage: { "Antigravity cost summary is not supported." },
+                noDataMessage: { "No priced Antigravity history is available." },
                 supportsTokenSnapshot: true),
             pace: ProviderPaceCapability(
                 sessionPaceWindowRule: .custom { window, _ in

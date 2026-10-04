@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../Shared/Usage.js" as Usage
 
 ColumnLayout {
     id: root
@@ -57,7 +58,7 @@ ColumnLayout {
         textFormat: Text.PlainText
         opacity: 0.65
         text: root.selected >= 0 && root.selected < root.points.length ?
-            root.points[root.selected].label + " · " + root.points[root.selected].value.toFixed(2) + " " + root.chart.unit :
+            root.points[root.selected].label + " · " + Usage.chartValueText(root.points[root.selected].value, root.chart.unit) :
             (root.points.length ? root.points[0].label + " → " + root.points[root.points.length - 1].label : "")
     }
 }

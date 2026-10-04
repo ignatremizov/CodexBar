@@ -30,7 +30,7 @@ def main():
         'README.md': REPO / 'Integrations/Linux/README.md',
         'LICENSE': REPO / 'LICENSE',
     }
-    for path in ['Integrations/Linux/install.py', 'Integrations/Linux/icon.svg',
+    for path in ['Integrations/Linux/install.py', 'Integrations/Linux/user_service.py', 'Integrations/Linux/icon.svg',
                  'Integrations/Omarchy/Panel.qml', 'Integrations/Omarchy/manifest.json']:
         files[path] = REPO / path
     # Explicit allowlist: never archive the checkout, user config, or local CLI resource tree.

@@ -428,10 +428,20 @@ public struct CostUsageFetcher: Sendable {
         }
 
         // Provider-specific by design: Cursor and Antigravity local readers backfill providers without remote history.
-        let fallbackCalendar = Self.resolvedScannerOptions(
+        var options = Self.resolvedScannerOptions(
             overrideScannerOptions,
             provider: provider,
-            codexHomePath: codexHomePath).calendar
+            codexHomePath: codexHomePath)
+        let fallbackCalendar = options.calendar
+        await Self.refreshPricingIfAllowed(
+            options: PricingRefreshOptions(
+                provider: provider,
+                isAllowed: allowPricingRefresh,
+                retryUnknown: retryUnknownPricing,
+                inBackground: refreshPricingInBackground),
+            now: now,
+            cacheRoot: options.cacheRoot,
+            client: modelsDevClient)
         if provider == .cursor {
             if let local = await self.loadCursorLocalSnapshot(
                 now: now, historyDays: clampedHistoryDays, calendar: fallbackCalendar)
@@ -448,12 +458,14 @@ public struct CostUsageFetcher: Sendable {
                 calendar: fallbackCalendar,
                 historyCoverageIsEstablished: false)
         }
-        // Provider-specific by design: Antigravity uses recognized local stores without generic pricing or cache scans.
+        // Antigravity tokens are local. Only the public pricing catalog is fetched;
+        // no conversation data is sent to the pricing service.
         if provider == .antigravity {
             if let local = try await self.loadAntigravityLocalSnapshot(
                 context: AntigravityLocalReader.Context(environment: environment),
                 now: now,
                 historyDays: clampedHistoryDays,
+                cacheRoot: overrideScannerOptions?.cacheRoot,
                 calendar: fallbackCalendar)
             {
                 return local
@@ -472,25 +484,11 @@ public struct CostUsageFetcher: Sendable {
             throw remoteError
         }
 
-        var options = Self.resolvedScannerOptions(
-            overrideScannerOptions,
-            provider: provider,
-            codexHomePath: codexHomePath)
         // Rolling window is inclusive, so a 30-day display starts 29 days before `now`.
         let since = options.calendar.date(byAdding: .day, value: -(clampedHistoryDays - 1), to: now) ?? now
         let scopedCodexHomePath = codexHomePath?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Provider-specific by design: scoped Codex homes exclude ambient Pi sessions from managed-profile totals.
         let shouldMergePiUsage = provider != .codex || scopedCodexHomePath?.isEmpty != false
-        await Self.refreshPricingIfAllowed(
-            options: PricingRefreshOptions(
-                provider: provider,
-                isAllowed: allowPricingRefresh,
-                retryUnknown: retryUnknownPricing,
-                inBackground: refreshPricingInBackground),
-            now: now,
-            cacheRoot: options.cacheRoot,
-            client: modelsDevClient)
-
         Self.configureScannerRefresh(
             &options,
             provider: provider,
@@ -704,7 +702,7 @@ public struct CostUsageFetcher: Sendable {
     {
         guard options.isAllowed,
               options.retryUnknown,
-              options.provider == .codex || options.provider == .claude
+              options.provider == .codex || options.provider == .claude || options.provider == .antigravity
         else { return }
 
         if options.inBackground {
@@ -1213,12 +1211,15 @@ public struct CostUsageFetcher: Sendable {
         context: AntigravityLocalReader.Context,
         now: Date,
         historyDays: Int,
+        cacheRoot: URL?,
         calendar: Calendar = .current) async throws -> CostUsageTokenSnapshot?
     {
         let cal = calendar
         let reportResult = try await CostUsageScanExecutor.run { checkCancellation in
-            try AntigravityLocalReader.makeDailyReportWithStatus(
-                context: context, calendar: cal, checkCancellation: checkCancellation)
+            let pricing = ModelsDevCache.load(now: now, cacheRoot: cacheRoot).artifact
+                .map { AntigravityLocalPricing(catalog: $0.catalog) }
+            return try AntigravityLocalReader.makeDailyReportWithStatus(
+                context: context, calendar: cal, pricing: pricing, checkCancellation: checkCancellation)
         }
         guard reportResult.isAvailable else { return nil }
         let report = reportResult.report
@@ -1263,7 +1264,7 @@ public struct CostUsageFetcher: Sendable {
             useCurrentLocalDayForSession: true,
             calendar: cal,
             historyCoverageIsEstablished: reportResult.isComplete,
-            costProvenance: .unknown)
+            costProvenance: totalCost == nil ? .unknown : .listPriceEstimate)
     }
 
     static func tokenSnapshot(

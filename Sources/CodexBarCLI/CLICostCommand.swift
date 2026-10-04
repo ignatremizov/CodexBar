@@ -168,8 +168,8 @@ extension CodexBarCLI {
         includeBreakdown: Bool = false) -> String
     {
         let name = ProviderDescriptorRegistry.descriptor(for: provider).metadata.displayName
-        // Provider-specific by design: Antigravity exposes token history, not priced estimates.
-        if provider == .antigravity {
+        // Keep a token-only presentation when no model rates are available.
+        if provider == .antigravity, snapshot.last30DaysCostUSD == nil {
             return Self.renderLocalTokenHistoryText(name: name, snapshot: snapshot, useColor: useColor)
         }
         // Provider-specific by design: Codex cost is explicitly an API-equivalent local-session estimate.

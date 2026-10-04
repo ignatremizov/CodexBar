@@ -354,7 +354,9 @@ package final class SpawnedProcessGroup: @unchecked Sendable {
         arguments: [String],
         environment: [String: String],
         stdoutPipe: Pipe,
-        stderrPipe: Pipe) throws -> SpawnedProcessGroup
+        stderrPipe: Pipe,
+        stdinPipe: Pipe? = nil,
+        workingDirectory: URL? = nil) throws -> SpawnedProcessGroup
     {
         #if canImport(Darwin)
         var fileActions: posix_spawn_file_actions_t?
@@ -372,12 +374,29 @@ package final class SpawnedProcessGroup: @unchecked Sendable {
         let stderrWrite = stderrPipe.fileHandleForWriting.fileDescriptor
         let outputPipes = Set(
             [stdoutRead, stderrRead].compactMap(OutputPipeIdentity.resolve(fileDescriptor:)))
+        let stdinDescriptors = stdinPipe.map {
+            [$0.fileHandleForReading.fileDescriptor, $0.fileHandleForWriting.fileDescriptor]
+        } ?? []
+        let stdinAction = if let stdinPipe {
+            posix_spawn_file_actions_adddup2(
+                &fileActions,
+                stdinPipe.fileHandleForReading.fileDescriptor,
+                STDIN_FILENO)
+        } else {
+            posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        }
         var fileActionResults = [
-            posix_spawn_file_actions_addopen(&fileActions, STDIN_FILENO, "/dev/null", O_RDONLY, 0),
+            stdinAction,
             posix_spawn_file_actions_adddup2(&fileActions, stdoutWrite, STDOUT_FILENO),
             posix_spawn_file_actions_adddup2(&fileActions, stderrWrite, STDERR_FILENO),
         ]
-        for descriptor in Self.pipeDescriptorsToClose([stdoutRead, stdoutWrite, stderrRead, stderrWrite]) {
+        if let workingDirectory {
+            fileActionResults.append(workingDirectory.path.withCString {
+                PosixSpawnFileActionsCompatibility.addChangeDirectory(&fileActions, path: $0)
+            })
+        }
+        let pipeDescriptors = [stdoutRead, stdoutWrite, stderrRead, stderrWrite] + stdinDescriptors
+        for descriptor in Self.pipeDescriptorsToClose(pipeDescriptors) {
             fileActionResults.append(posix_spawn_file_actions_addclose(&fileActions, descriptor))
         }
         #if canImport(Glibc) || canImport(Musl)
@@ -444,6 +463,7 @@ package final class SpawnedProcessGroup: @unchecked Sendable {
         }
         stdoutPipe.fileHandleForWriting.closeFile()
         stderrPipe.fileHandleForWriting.closeFile()
+        stdinPipe?.fileHandleForReading.closeFile()
         guard spawnResult == 0 else {
             throw LaunchError.spawnFailed(String(cString: strerror(spawnResult)))
         }
@@ -886,7 +906,9 @@ package final class SpawnedProcessGroup: @unchecked Sendable {
                 return identity
             })
     }
+}
 
+extension SpawnedProcessGroup {
     private static func processGroupExists(_ processGroup: pid_t) -> Bool {
         errno = 0
         return kill(-processGroup, 0) == 0 || errno == EPERM

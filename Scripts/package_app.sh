@@ -33,6 +33,16 @@ verify_packaged_app_integrity() {
 }
 
 CONF=${1:-release}
+BUILD_JOB_ARGS=()
+XCODE_JOB_ARGS=()
+if [[ -n "${CODEXBAR_BUILD_JOBS:-}" ]]; then
+  if [[ ! "$CODEXBAR_BUILD_JOBS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "ERROR: CODEXBAR_BUILD_JOBS must be a positive integer" >&2
+    exit 1
+  fi
+  BUILD_JOB_ARGS=(--jobs "$CODEXBAR_BUILD_JOBS")
+  XCODE_JOB_ARGS=(-jobs "$CODEXBAR_BUILD_JOBS")
+fi
 ALLOW_LLDB=${CODEXBAR_ALLOW_LLDB:-0}
 SIGNING_MODE=
 resolve_package_signing_mode
@@ -143,7 +153,7 @@ PY
 
 KEYBOARD_SHORTCUTS_UTIL="$ROOT/.build/checkouts/KeyboardShortcuts/Sources/KeyboardShortcuts/Utilities.swift"
 if [[ ! -f "$KEYBOARD_SHORTCUTS_UTIL" ]]; then
-  swift build -c "$CONF" --arch "${ARCH_LIST[0]}"
+  swift build -c "$CONF" --arch "${ARCH_LIST[0]}" "${BUILD_JOB_ARGS[@]}"
 fi
 patch_keyboard_shortcuts
 
@@ -198,7 +208,7 @@ stage_build_products() {
 }
 
 for ARCH in "${ARCH_LIST[@]}"; do
-  swift build -c "$CONF" --arch "$ARCH"
+  swift build -c "$CONF" --arch "$ARCH" "${BUILD_JOB_ARGS[@]}"
   stage_build_products "$ARCH"
 done
 
@@ -440,6 +450,7 @@ build_widget_extension() {
   mkdir -p "$derived_dir"
   echo "Building CodexBarWidget Xcode extension (${xcode_conf}, ${archs})." >&2
   xcodebuild \
+    "${XCODE_JOB_ARGS[@]}" \
     -project "$project_dir" \
     -scheme CodexBarWidgetExtension \
     -configuration "$xcode_conf" \

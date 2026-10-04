@@ -9,6 +9,20 @@ read_when:
 
 # Antigravity provider
 
+The Linux desktop integration has separate opt-in weekly warm-ups and daily
+five-hour warm-ups for the Gemini and Claude/GPT pools. Daily schedules default to
+06:30 local, targeting a reset around 11:30, and skip an already-running session.
+An optional follow-up sends once after a confirmed morning reset plus one minute
+(normally about 11:31). It does not schedule a third ping. These controls are
+independent of weekly Auto and do not repeat every five hours. The integration uses the native agy profile, literal `ping`, private
+temporary model-run history, and disabled paid-credit fallback. It does not reuse
+an existing server or redeem reset credits. The warm-up reads native Linux keyring
+credentials before the fallback token file, which may be stale, and uses the native
+installation rather than a home-relative PATH shim for its default executable.
+It never unlocks or modifies the keyring. See the “Antigravity weekly auto-pings”
+section of `Integrations/Linux/README.md` for account scope, lifecycle,
+configuration, and validation details.
+
 For Google individual, AI Pro, and Ultra accounts blocked by the June 2026 Gemini CLI OAuth
 shutdown, Antigravity is the replacement path for Gemini quota tracking in CodexBar. Launch
 the Antigravity app or run `agy`, sign in, then refresh. See `docs/gemini.md` for the Gemini
@@ -285,17 +299,22 @@ shared OAuth file can still be used as a fallback credential source.
 
 ## Local token history
 
-Local history reads only the existing recognized roots: `~/.gemini/antigravity-cli/conversations/*.db`,
-`~/.gemini/antigravity/*.db`, and `~/.gemini/antigravity/conversations/*.db`. `GEMINI_CLI_HOME` replaces
+Local history reads the recognized roots `~/.gemini/antigravity-cli/conversations/*.db`,
+`~/.gemini/antigravity/*.db`, and `~/.gemini/antigravity*/conversations/*.db`, including newer IDE/ACP stores. `GEMINI_CLI_HOME` replaces
 `~/.gemini`. When SQLite discovery completes without any databases, the reader can use
 `~/.config/tokscale/antigravity-cache/sessions/*.jsonl`; `TOKSCALE_CONFIG_DIR` replaces `~/.config/tokscale`.
 Both overrides and `HOME` come from the same refresh environment. Declared roots and session files may be symlinks;
 discovery still visits only the immediate entries of the recognized directories. This is machine-local token history,
-not account attribution or dollar pricing. No language server, provider CLI, browser, credentials, or network is used.
+not account attribution. Reading token counts uses no language server, provider CLI, browser, credentials, or network.
+Dollar estimates use the existing public models.dev pricing cache/pipeline. Only the public price list is fetched;
+local conversation data is never sent to it. Known generations are priced at API-equivalent rates, not as charges
+from an Antigravity subscription. Unknown models or missing token-class rates retain unknown costs and their
+measured tokens. Gemini effort/tier suffixes are grouped under the model family; served-model labels can identify
+default-picker generations without assigning a guessed model price.
 
 Use `codexbar cost --provider antigravity --format json` to read this same local history from the CLI.
-The cost endpoint and dashboard also include it when Antigravity is selected. Token counts do not imply known dollar
-costs, and these entry points do not expand the supported timestamp layouts described below.
+The cost endpoint and dashboard also include it when Antigravity is selected. Partial price coverage must be labeled
+as a known-price subtotal, not a complete bill. These entry points do not expand the supported timestamp layouts below.
 
 SQLite is authoritative when present. An unreadable root, malformed database, unsupported event layout, or exhausted
 budget never authorizes replacement by a smaller/stale JSONL cache. A database that describes its own tables and no

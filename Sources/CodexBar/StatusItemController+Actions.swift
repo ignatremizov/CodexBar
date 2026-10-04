@@ -585,6 +585,10 @@ extension StatusItemController: StatusItemMenuPersistentActionDelegate {
     }
 
     func openMenuFromShortcut() {
+        if self.namedQuotaPopup?.isVisible == true {
+            self.namedQuotaPopup?.hide()
+            return
+        }
         if self.closeOpenMenusFromShortcutIfNeeded() {
             return
         }

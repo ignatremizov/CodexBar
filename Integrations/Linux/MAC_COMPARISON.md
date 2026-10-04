@@ -12,7 +12,7 @@ the two apps have matching interfaces.
 | Tray | Configurable icons, layout and pace color (`PreferencesMenuBarPane.swift`) | Two quota meters for the first displayed provider, low-quota/stale styling, optional static icon, and usage tooltip; Omarchy shares display preferences |
 | Display preferences | Reset format, pace visibility, warning markers (`PreferencesMenuPane.swift`) | Used/remaining quota, countdown/absolute/both reset formats, pace visibility and warning colors |
 | Local costs | Cost summaries and fetch status (`PreferencesMenuPane.swift`) | Separate Spending tab with daily history, coverage and token totals; retains stale data on failure |
-| Startup | Start-at-login toggle (`PreferencesGeneralPane.swift`) | Immediate start-at-login control backed by XDG autostart |
+| Startup | Start-at-login toggle (`PreferencesGeneralPane.swift`) | XDG autostart or managed graphical-session user service; one start-at-login control |
 
 Omarchy colors can follow its current theme, with the system palette as fallback.
 Other Linux desktops use Qt's system palette. Source builds and a tested portable

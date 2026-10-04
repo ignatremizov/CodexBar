@@ -4,6 +4,9 @@ extension StatusItemController {
     func prepareForAppShutdown() {
         guard !self.hasPreparedForAppShutdown else { return }
         self.hasPreparedForAppShutdown = true
+        self.namedQuotaDetailsMenu?.cancelTrackingWithoutAnimation()
+        self.namedQuotaPopup?.hide()
+        self.namedQuotaPopup = nil
         #if DEBUG
         self.isReleasedForTesting = true
         #endif

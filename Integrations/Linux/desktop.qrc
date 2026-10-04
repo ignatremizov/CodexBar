@@ -6,5 +6,7 @@
   <file>qml/SettingsWindow.qml</file>
   <file>qml/UsageCard.qml</file>
   <file>qml/UsageChart.qml</file>
+  <file>qml/AccountActivityCard.qml</file>
   <file>icon.svg</file>
+  <file>ping.models.json</file>
 </qresource></RCC>

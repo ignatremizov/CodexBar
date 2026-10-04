@@ -316,9 +316,24 @@ defineProvider({
       details.push({
         title: "Credits",
         rows: [
-          { label: "Remaining", value: currency(creditsData.balance) },
-          { label: "Used", value: currency(creditsData.totalUsage) },
-          { label: "Total added", value: currency(creditsData.totalCredits) },
+          {
+            id: "openrouter-balance-usd",
+            label: "Remaining",
+            value: currency(creditsData.balance),
+            usageValue: creditsData.balance,
+          },
+          {
+            id: "openrouter-used-usd",
+            label: "Used",
+            value: currency(creditsData.totalUsage),
+            usageValue: creditsData.totalUsage,
+          },
+          {
+            id: "openrouter-added-usd",
+            label: "Total added",
+            value: currency(creditsData.totalCredits),
+            usageValue: creditsData.totalCredits,
+          },
         ],
       });
     } else {
@@ -342,8 +357,30 @@ defineProvider({
           value: currency(keyLimit),
           secondaryValue: "Spending cap, not balance",
         });
-        if (keyRemaining !== null) rows.push({ label: "API key remaining", value: currency(keyRemaining) });
-        if (keyUsage !== null) rows.push({ label: "API key used", value: currency(keyUsage) });
+        if (keyRemaining !== null) {
+          rows.push({
+            id: "openrouter-key-remaining-usd",
+            label: "API key remaining",
+            value: currency(keyRemaining),
+            usageValue: keyRemaining,
+          });
+          const used = keyUsedForQuota();
+          rows.push({
+            id: "openrouter-key-budget-usd",
+            label: "API key budget used",
+            value: currency(used),
+            usageValue: used,
+            progress: { used, total: keyLimit },
+            secondaryValue: "Spending cap, not balance",
+          });
+        }
+        if (keyUsage !== null)
+          rows.push({
+            id: "openrouter-key-used-usd",
+            label: "API key used",
+            value: currency(keyUsage),
+            usageValue: keyUsage,
+          });
       } else {
         rows.push({ label: "API key limit", value: "No limit configured" });
       }
@@ -358,7 +395,7 @@ defineProvider({
       for (const [label, key] of periods) {
         const value = finite(keyData[key], `key.${key}`, true);
         if (value !== null) {
-          rows.push({ label, value: currency(value) });
+          rows.push({ id: `openrouter-${key}-usd`, label, value: currency(value), usageValue: value });
           points.push({ label, value });
         }
       }

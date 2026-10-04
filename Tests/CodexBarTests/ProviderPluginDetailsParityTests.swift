@@ -43,18 +43,25 @@ struct ProviderPluginDetailsParityTests {
         #expect(snapshot.identity?.loginMethod == "Balance: $1.90")
         #expect(try snapshot.details == [
             Self.section("Credits", rows: [
-                Self.row("Remaining", "$1.90"),
-                Self.row("Used", "$3.10"),
-                Self.row("Total added", "$5.00"),
+                Self.moneyRow("Remaining", "$1.90", 1.90, "openrouter-balance-usd"),
+                Self.moneyRow("Used", "$3.10", 3.10, "openrouter-used-usd"),
+                Self.moneyRow("Total added", "$5.00", 5, "openrouter-added-usd"),
             ]),
             Self.section(
                 "API key",
                 rows: [
                     Self.row("API key limit", "$30.00", "Spending cap, not balance"),
-                    Self.row("API key remaining", "$30.00"),
-                    Self.row("API key used", "$0.00"),
+                    Self.moneyRow("API key remaining", "$30.00", 30, "openrouter-key-remaining-usd"),
+                    ProviderDetailSection.Row(
+                        id: "openrouter-key-budget-usd",
+                        label: "API key budget used",
+                        value: "$0.00",
+                        secondaryValue: "Spending cap, not balance",
+                        progress: .init(used: 0, total: 30),
+                        usageValue: 0),
+                    Self.moneyRow("API key used", "$0.00", 0, "openrouter-key-used-usd"),
                     Self.row("Reset window", "monthly"),
-                    Self.row("This month", "$0.00"),
+                    Self.moneyRow("This month", "$0.00", 0, "openrouter-usage_monthly-usd"),
                 ],
                 chart: Self.chart("Key spend", unit: "USD", points: [("This month", 0)])),
             Self.section("Spend history", rows: [
@@ -123,20 +130,27 @@ struct ProviderPluginDetailsParityTests {
         #expect(script.identity?.loginMethod == "Balance: $60.00")
         #expect(try script.details == [
             Self.section("Credits", rows: [
-                Self.row("Remaining", "$60.00"),
-                Self.row("Used", "$40.00"),
-                Self.row("Total added", "$100.00"),
+                Self.moneyRow("Remaining", "$60.00", 60, "openrouter-balance-usd"),
+                Self.moneyRow("Used", "$40.00", 40, "openrouter-used-usd"),
+                Self.moneyRow("Total added", "$100.00", 100, "openrouter-added-usd"),
             ]),
             Self.section(
                 "API key",
                 rows: [
                     Self.row("API key limit", "$20.00", "Spending cap, not balance"),
-                    Self.row("API key remaining", "$15.00"),
-                    Self.row("API key used", "$5.00"),
+                    Self.moneyRow("API key remaining", "$15.00", 15, "openrouter-key-remaining-usd"),
+                    ProviderDetailSection.Row(
+                        id: "openrouter-key-budget-usd",
+                        label: "API key budget used",
+                        value: "$5.00",
+                        secondaryValue: "Spending cap, not balance",
+                        progress: .init(used: 5, total: 20),
+                        usageValue: 5),
+                    Self.moneyRow("API key used", "$5.00", 5, "openrouter-key-used-usd"),
                     Self.row("Reset window", "monthly"),
-                    Self.row("Today", "$1.00"),
-                    Self.row("This week", "$2.00"),
-                    Self.row("This month", "$4.00"),
+                    Self.moneyRow("Today", "$1.00", 1, "openrouter-usage_daily-usd"),
+                    Self.moneyRow("This week", "$2.00", 2, "openrouter-usage_weekly-usd"),
+                    Self.moneyRow("This month", "$4.00", 4, "openrouter-usage_monthly-usd"),
                 ],
                 chart: Self.chart("Key spend", unit: "USD", points: [
                     ("Today", 1), ("This week", 2), ("This month", 4),
@@ -684,6 +698,12 @@ struct ProviderPluginDetailsParityTests {
                 headerFields: ["Content-Type": "application/json"]))
             return try (Data(body(request).utf8), response)
         }
+    }
+
+    private static func moneyRow(_ label: String, _ value: String, _ amount: Double, _ id: String)
+        throws -> ProviderDetailSection.Row
+    {
+        try ProviderDetailSection.Row(id: id, label: label, value: value, usageValue: amount)
     }
 
     private static func row(_ label: String, _ value: String, _ secondary: String? = nil)

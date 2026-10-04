@@ -1,7 +1,13 @@
 #include "DesktopController.h"
+#include "NativeStatusNotifier.h"
+#include "TrayHostMonitor.h"
+#include "TrayMenu.h"
+#include "TrayPopup.h"
+#include "UserService.h"
 
 #include <QApplication>
 #include <QCommandLineParser>
+#include <QCursor>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -10,17 +16,22 @@
 #include <QJsonDocument>
 #include <QLocalSocket>
 #include <QLockFile>
-#include <QMenu>
-#include <QPainter>
 #include <QRegularExpression>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QSaveFile>
 #include <QStandardPaths>
 #include <QSystemTrayIcon>
 #include <cstdio>
+#include <csignal>
 #include <memory>
 #include <unistd.h>
+
+// Signal handlers cannot call Qt. The event-loop timer requests ordinary Qt
+// shutdown so controllers reap their own children and release the IPC lock.
+static volatile std::sig_atomic_t stopRequested = 0;
+static void handleStopSignal(int) { stopRequested = 1; }
 
 static QByteArray request(const QString &socketPath, const QJsonObject &message) {
     QLocalSocket socket;
@@ -41,6 +52,25 @@ static QByteArray request(const QString &socketPath, const QJsonObject &message)
     return {};
 }
 
+static bool ensureUserTrayIconInstalled() {
+    const auto dataRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (dataRoot.isEmpty()) return false;
+    const auto iconPath = dataRoot + "/icons/hicolor/scalable/apps/codexbar.svg";
+    if (!QDir().mkpath(QFileInfo(iconPath).absolutePath())) return false;
+
+    QFile source(":/icon.svg");
+    if (!source.open(QIODevice::ReadOnly)) return false;
+    const auto contents = source.readAll();
+    if (QFile existing(iconPath); existing.open(QIODevice::ReadOnly) && existing.readAll() == contents) return true;
+
+    QSaveFile target(iconPath);
+    if (!target.open(QIODevice::WriteOnly)) return false;
+    if (target.write(contents) != contents.size() || !target.commit()) return false;
+    QFile::setPermissions(iconPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner |
+        QFileDevice::ReadGroup | QFileDevice::ReadOther);
+    return true;
+}
+
 int main(int argc, char **argv) {
     // IPC clients do not load a GUI platform plugin or instantiate a second backend.
     auto application = std::make_unique<QCoreApplication>(argc, argv);
@@ -49,17 +79,22 @@ int main(int argc, char **argv) {
     QCommandLineParser parser;
     parser.setApplicationDescription("CodexBar desktop for Linux · Qt windows and optional tray");
     parser.addHelpOption(); parser.addVersionOption();
-    for (const auto &name : {"snapshot", "refresh", "settings", "spending", "usage", "quit", "background", "no-tray"})
+    for (const auto &name : {"snapshot", "refresh", "settings", "spending", "activity", "usage", "popup", "quit", "background", "no-tray"})
         parser.addOption(QCommandLineOption(name, QString("%1 the running desktop app").arg(name)));
     parser.addOption(QCommandLineOption("autostart", "Set login startup: enable, disable, status", "action"));
     parser.addOption(QCommandLineOption("configure", "Update desktop settings through local IPC", "json"));
     parser.addOption(QCommandLineOption("cli", "CodexBar CLI executable for a new instance", "path"));
+    parser.addOption(QCommandLineOption("service", "Run the service-owned background instance"));
     parser.process(*application);
     QString command = "usage";
-    for (const auto &name : {"background", "usage", "settings", "spending", "refresh", "snapshot", "quit", "configure", "autostart"})
+    for (const auto &name : {"background", "usage", "popup", "settings", "spending", "activity", "refresh", "snapshot", "quit", "configure", "autostart"})
         if (parser.isSet(name)) command = name;
     const bool clientOnly = QStringList{"snapshot", "refresh", "quit", "configure", "autostart"}.contains(command);
     const bool noTray = parser.isSet("no-tray");
+    const bool service = parser.isSet("service");
+    if (service && command != "background") {
+        std::fputs("--service requires --background\n", stderr); return 2;
+    }
     const auto cli = parser.value("cli");
     QJsonObject message{{"command", command}};
     if (command == "autostart") message["action"] = parser.value("autostart");
@@ -81,10 +116,29 @@ int main(int argc, char **argv) {
     const auto socketPath = runtime + "/desktop.sock";
     auto reply = request(socketPath, message);
     if (!reply.isEmpty()) {
+        if (service) {
+            std::fputs("An unmanaged CodexBar instance is already running; stop it before starting the service\n", stderr);
+            return 1;
+        }
         std::fwrite(reply.constData(), 1, reply.size(), stdout);
         return QJsonDocument::fromJson(reply).object().value("ok").toBool(true) ? 0 : 1;
     }
     if (clientOnly) { std::fputs("CodexBar desktop is not running\n", stderr); return 1; }
+    if (!service && UserService::installed()) {
+        // Application-launcher actions start the service when necessary, then
+        // forward their original UI request. Never leave an unmanaged instance.
+        if (!UserService::start()) {
+            std::fputs("Cannot start codexbar.service; check systemctl --user status codexbar.service\n", stderr);
+            return 1;
+        }
+        for (int attempt = 0; attempt < 30 && reply.isEmpty(); ++attempt) {
+            reply = request(socketPath, message);
+            if (reply.isEmpty()) usleep(100000);
+        }
+        if (reply.isEmpty()) { std::fputs("codexbar.service did not become ready\n", stderr); return 1; }
+        std::fwrite(reply.constData(), 1, reply.size(), stdout);
+        return QJsonDocument::fromJson(reply).object().value("ok").toBool(true) ? 0 : 1;
+    }
     QLockFile lock(runtime + "/desktop.lock");
     if (!lock.tryLock(0)) {
         // Another launch may still be loading QML. Never remove its live socket.
@@ -92,6 +146,7 @@ int main(int argc, char **argv) {
             usleep(100000); reply = request(socketPath, message);
         }
         if (reply.isEmpty()) { std::fputs("CodexBar is already starting; retry shortly\n", stderr); return 1; }
+        if (service) { std::fputs("Another CodexBar process acquired the application lock\n", stderr); return 1; }
         return 0;
     }
     application.reset();
@@ -100,8 +155,14 @@ int main(int argc, char **argv) {
     app.setApplicationDisplayName("CodexBar");
     app.setDesktopFileName("com.steipete.CodexBar");
     app.setQuitOnLastWindowClosed(false);
+    std::signal(SIGTERM, handleStopSignal);
+    std::signal(SIGINT, handleStopSignal);
+    QTimer stopTimer;
+    QObject::connect(&stopTimer, &QTimer::timeout, &app, [&] { if (stopRequested) app.quit(); });
+    stopTimer.start(100);
     app.setWindowIcon(QIcon(":/icon.svg"));
     QQuickStyle::setStyle("Fusion");
+    const bool namedTrayIconAvailable = ensureUserTrayIconInstalled();
     DesktopController controller(cli);
     if (!controller.listen(socketPath)) { std::fputs("Cannot start local IPC\n", stderr); return 1; }
     QPalette systemPalette = app.palette();
@@ -143,74 +204,58 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty("desktop", &controller);
     engine.load(QUrl("qrc:/qml/Main.qml"));
     if (engine.rootObjects().isEmpty()) return 1;
-    QSystemTrayIcon tray(QIcon(":/icon.svg"));
-    QMenu menu;
-    menu.addAction("Usage & Spend…", &controller, [&controller] { controller.showWindow("usage"); });
-    menu.addAction("Settings…", &controller, [&controller] { controller.showWindow("settings"); });
-    menu.addSeparator();
-    auto *codexAccountsMenu = menu.addMenu("Codex accounts");
-    auto rebuildCodexAccountsMenu = [&controller, codexAccountsMenu] {
-        codexAccountsMenu->clear();
-        const auto accounts = controller.codexAuthFiles();
-        if (accounts.isEmpty()) {
-            auto *empty = codexAccountsMenu->addAction("No auth*.json files found");
-            empty->setEnabled(false);
-        } else {
-            for (const auto &value : accounts) {
-                const auto account = value.toMap();
-                const auto file = account.value("file").toString();
-                const auto usage = account.value("usageSummary").toString();
-                auto *action = codexAccountsMenu->addAction(
-                    usage.isEmpty()
-                        ? QString("%1 (%2)").arg(account.value("label").toString(), file)
-                        : QString("%1 — %2").arg(account.value("label").toString(), usage));
-                action->setStatusTip(file);
-                action->setCheckable(true);
-                action->setChecked(account.value("selected").toBool());
-                QObject::connect(action, &QAction::triggered, &controller, [&controller, file] {
-                    controller.checkCodexAuthFile(file);
-                });
-            }
-            codexAccountsMenu->addSeparator();
-            auto *checkAll = codexAccountsMenu->addAction("Check all Codex accounts");
-            QObject::connect(checkAll, &QAction::triggered, &controller, [&controller] {
-                controller.checkAllCodexAuthFiles();
-            });
-        }
-    };
-    rebuildCodexAccountsMenu();
-    QObject::connect(&controller, &DesktopController::codexAuthFilesChanged, codexAccountsMenu, rebuildCodexAccountsMenu);
-    menu.addAction("Refresh", &controller, [&controller] { controller.refresh(); controller.refreshCosts(); });
-    menu.addAction("Quit CodexBar", &app, &QCoreApplication::quit);
+    const auto trayIcon = namedTrayIconAvailable ? QIcon::fromTheme("codexbar", QIcon(":/icon.svg")) : QIcon(":/icon.svg");
+    TrayPopup popup(controller);
+    NativeStatusNotifier nativeTray;
+    TrayHostMonitor trayHost;
+    bool popupTray = false;
+    TrayMenu menu(controller);
+    QSystemTrayIcon tray(trayIcon);
     tray.setContextMenu(&menu);
+    QObject::connect(&nativeTray, &NativeStatusNotifier::activationRequested, &popup,
+        [&popup](int, int) {
+            // The pointer from Qt is in device-independent screen coordinates;
+            // shell-provided SNI coordinates can be physical on scaled X11.
+            popup.toggleAt(QCursor::pos());
+        }, Qt::QueuedConnection);
+    QObject::connect(&menu, &TrayMenu::popupRequested, &popup,
+        [&popup] { popup.toggleAt(QCursor::pos()); }, Qt::QueuedConnection);
+    QObject::connect(&controller, &DesktopController::windowRequested, &popup, [&popup](const QString &page) {
+        if (page == "popup") popup.toggleAt(QCursor::pos());
+    });
     QObject::connect(&tray, &QSystemTrayIcon::activated, &controller, [&controller](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) controller.showWindow("usage");
     });
+    bool trayWasEnabled = false;
     auto updateTray = [&] {
-        tray.setVisible(!noTray && controller.settings().value("showTray").toBool());
-        tray.setToolTip("CodexBar · " + (controller.summary().isEmpty() ? "Usage unavailable" : controller.summary()) +
-            " · " + controller.settings().value("quotaDisplay").toString() + (controller.stale() ? " · out of date" : ""));
-        if (controller.settings().value("trayStyle") == "icon") { tray.setIcon(QIcon(":/icon.svg")); return; }
-        QVariantList windows;
-        if (!controller.entries().isEmpty()) windows = controller.entries().first().toMap().value("windows").toList();
-        QPixmap pixmap(64, 64); pixmap.fill(Qt::transparent);
-        QPainter painter(&pixmap); painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        for (int index = 0; index < 2; ++index) {
-            const QRectF track(5, 12 + index * 25, 54, 15);
-            painter.setBrush(QColor("#777777")); painter.drawRoundedRect(track, 4, 4);
-            if (index >= windows.size()) continue;
-            const double remaining = qBound(0.0, windows[index].toMap().value("remaining").toDouble(), 100.0);
-            const bool warning = controller.settings().value("warningColors").toBool() &&
-                remaining <= controller.settings().value("notifyThreshold").toInt();
-            painter.setBrush(controller.stale() ? QColor("#aaaaaa") : warning ? QColor("#e59642") : QApplication::palette().highlight().color());
-            const double value = controller.settings().value("quotaDisplay") == "used" ? 100 - remaining : remaining;
-            painter.drawRoundedRect(QRectF(track.x(), track.y(), track.width() * value / 100, track.height()), 4, 4);
+        const bool show = !noTray && controller.settings().value("showTray").toBool();
+        const bool wantPopup = show && trayHost.supportsPopup();
+        if (wantPopup && !popupTray) {
+            // Remove the fallback registration before publishing the native
+            // item, so a late host never creates two CodexBar indicators.
+            tray.hide();
+            menu.close();
+            popupTray = nativeTray.start();
+        } else if (!wantPopup && popupTray) {
+            nativeTray.stop();
+            popupTray = false;
+            popup.hide();
         }
-        painter.end(); tray.setIcon(QIcon(pixmap));
+        nativeTray.setEnabled(show && popupTray);
+        if (tray.isVisible() != (show && !popupTray)) tray.setVisible(show && !popupTray);
+        if (!show && trayWasEnabled) popup.hide();
+        trayWasEnabled = show;
+        if (!popupTray) {
+            const auto tooltip = "CodexBar · " + (controller.summary().isEmpty() ? "Usage unavailable" : controller.summary()) +
+                " · " + controller.settings().value("quotaDisplay").toString() + (controller.stale() ? " · out of date" : "");
+            if (tray.toolTip() != tooltip) tray.setToolTip(tooltip);
+        }
+        // The named icon and the SNI registration never change on quota updates.
     };
     QObject::connect(&controller, &DesktopController::changed, &tray, updateTray);
     QObject::connect(&controller, &DesktopController::settingsChanged, &tray, updateTray);
+    QObject::connect(&trayHost, &TrayHostMonitor::changed, &tray, updateTray);
+    if (!noTray) trayHost.start();
     updateTray();
     if (command != "background") QTimer::singleShot(0, &controller, [&] { controller.showWindow(command); });
     return app.exec();

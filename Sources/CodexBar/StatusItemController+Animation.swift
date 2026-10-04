@@ -11,6 +11,7 @@ extension StatusItemController {
         2.7 / StatusItemController.loadingAnimationFPS
     private nonisolated static let loadingAnimationMaxContinuousDuration: TimeInterval = 30.0
     func needsMenuBarIconAnimation() -> Bool {
+        guard !self.settings.menuBarShowsAppMark else { return false }
         if self.shouldMergeIcons {
             let primaryProvider = self.primaryProviderForUnifiedIcon()
             return self.shouldAnimate(provider: primaryProvider)
@@ -262,6 +263,7 @@ extension StatusItemController {
             return true
         }
 
+        if let cached = self.applyAppMarkIcon(to: self.statusItem, provider: nil) { return cached }
         let style = self.store.iconStyle
         let showUsed = self.settings.usageBarsShowUsed
         let showBrandPercent = self.settings.menuBarShowsBrandIconWithPercent
@@ -484,7 +486,12 @@ extension StatusItemController {
 
     @discardableResult
     func applyIcon(for provider: UsageProvider, phase: Double?) -> Bool {
-        guard let button = self.statusItems[provider.instanceID]?.button else { return false }
+        guard let item = self.statusItems[provider.instanceID], let button = item.button else { return false }
+        if let cached = self.applyAppMarkIcon(to: item, provider: provider) { return cached }
+        return self.applyQuotaIcon(for: provider, phase: phase, button: button)
+    }
+
+    private func applyQuotaIcon(for provider: UsageProvider, phase: Double?, button: NSStatusBarButton) -> Bool {
         let snapshot = self.store.menuBarSnapshot(for: provider.instanceID)
         // IconRenderer treats these values as a left-to-right "progress fill" percentage; depending on the
         // user setting we pass either "percent left" or "percent used".
@@ -808,8 +815,30 @@ extension StatusItemController {
         return true
     }
 
-    private func setButtonContent(image: NSImage, title: String?, for button: NSStatusBarButton) {
-        let isDebugApp = Self.isDebugApp(bundleIdentifier: Bundle.main.bundleIdentifier)
+    private func applyAppMarkIcon(to item: NSStatusItem, provider: UsageProvider?) -> Bool? {
+        guard self.settings.menuBarShowsAppMark, let button = item.button,
+              let image = CodexBarStatusIcon.image else { return nil }
+        item.length = NSStatusItem.variableLength
+        let signature = "mode=appMark|highContrast=\(self.shouldUseHighContrastStatusItemContent)"
+        let cached = if let provider {
+            self.shouldSkipProviderIconRender(provider: provider, signature: signature)
+        } else {
+            self.shouldSkipMergedIconRender(signature)
+        }
+        // The selected app-mark style is a symbol only. Debug identity remains
+        // in the bundle, About window and accessibility name, without a trailing D.
+        self.setButtonContent(image: image, title: nil, for: button, showsDebugBadge: false)
+        self.noteIconPerfRender(skipped: cached)
+        return cached
+    }
+
+    private func setButtonContent(
+        image: NSImage,
+        title: String?,
+        for button: NSStatusBarButton,
+        showsDebugBadge: Bool = true)
+    {
+        let isDebugApp = showsDebugBadge && Self.isDebugApp(bundleIdentifier: Bundle.main.bundleIdentifier)
         let value = Self.buttonTitle(
             title,
             hasImage: true,

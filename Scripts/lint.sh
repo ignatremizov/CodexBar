@@ -41,6 +41,14 @@ check_package_product_paths() {
   "${ROOT_DIR}/Scripts/test_package_product_paths.sh"
 }
 
+check_cli_only_package() {
+  /bin/bash "${ROOT_DIR}/Scripts/test_cli_only_package.sh"
+}
+
+check_package_build_jobs() {
+  /bin/bash "${ROOT_DIR}/Scripts/test_package_build_jobs.sh"
+}
+
 check_package_strip() {
   "${ROOT_DIR}/Scripts/test_package_strip.sh"
 }
@@ -128,6 +136,8 @@ run_portable_checks() {
   check_provider_manifests
   check_plugin_javascript
   check_package_product_paths
+  check_cli_only_package
+  check_package_build_jobs
   check_package_strip
   check_package_signing
   check_package_info_plist

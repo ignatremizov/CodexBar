@@ -27,7 +27,7 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(any(re.fullmatch(pattern, archive_path.name) for pattern in patterns))
             self.assertTrue(any(re.fullmatch(pattern, checksum.name) for pattern in patterns))
             with tarfile.open(archive_path) as archive:
-                self.assertEqual(len(archive.getmembers()), 7)
+                self.assertEqual(len(archive.getmembers()), 8)
                 self.assertFalse(any('linux.json' in name for name in archive.getnames()))
                 archive.extractall(root / 'unpacked', filter='data')
             package = next((root / 'unpacked').iterdir())

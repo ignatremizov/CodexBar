@@ -5,6 +5,10 @@ struct AntigravityProviderImplementation: ProviderImplementation {
     let id: UsageProvider = .antigravity
     let supportsLoginFlow: Bool = true
 
+    func makeRuntime() -> (any ProviderRuntime)? {
+        AntigravityWarmupProviderRuntime()
+    }
+
     @MainActor
     func observeSettings(_ settings: SettingsStore) {
         _ = settings.antigravityUsageDataSource

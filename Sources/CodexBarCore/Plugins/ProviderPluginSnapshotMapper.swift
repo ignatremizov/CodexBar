@@ -126,10 +126,28 @@ enum ProviderPluginSnapshotMapper {
                     throw ProviderPluginError.invalidSnapshot("\(path).rows[\(rowIndex)] must be an object")
                 }
                 let rowPath = "\(path).rows[\(rowIndex)]"
+                let progress: ProviderDetailSection.Row.Progress?
+                if let value = row.property("progress"), !value.isNull, !value.isUndefined {
+                    guard value.isObject, !value.isArray else {
+                        throw ProviderPluginError.invalidSnapshot("\(rowPath).progress must be an object")
+                    }
+                    let total = try self.requiredFiniteNumber(value, property: "total", path: rowPath + ".progress")
+                    guard total > 0 else {
+                        throw ProviderPluginError.invalidSnapshot("\(rowPath).progress.total must be positive")
+                    }
+                    progress = try .init(
+                        used: self.requiredFiniteNumber(value, property: "used", path: rowPath + ".progress"),
+                        total: total)
+                } else {
+                    progress = nil
+                }
                 return try ProviderDetailSection.Row(
+                    id: self.optionalDetailString(row, property: "id", path: rowPath),
                     label: self.requiredDetailString(row, property: "label", path: rowPath),
                     value: self.requiredDetailString(row, property: "value", path: rowPath),
-                    secondaryValue: self.optionalDetailString(row, property: "secondaryValue", path: rowPath))
+                    secondaryValue: self.optionalDetailString(row, property: "secondaryValue", path: rowPath),
+                    progress: progress,
+                    usageValue: self.optionalFiniteNumber(row, property: "usageValue", path: rowPath))
             }
             let chart = try self.detailChart(section, path: path)
             return try ProviderDetailSection(title: title, rows: rows, chart: chart)

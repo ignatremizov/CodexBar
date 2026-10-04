@@ -121,6 +121,28 @@ public struct DeepInfraUsageSnapshot: Sendable {
                 resetDescription: detail),
             secondary: nil,
             providerCost: providerCost,
+            details: [.makeSection(title: "Billing", rows: [
+                .makeRow(
+                    id: "deepinfra-balance-usd",
+                    label: "Available balance",
+                    value: Self.usd(self.availableBalanceUSD),
+                    usageValue: self.availableBalanceUSD),
+                .makeRow(
+                    id: "deepinfra-owed-usd",
+                    label: "Amount owed",
+                    value: Self.usd(self.amountOwedUSD),
+                    usageValue: self.amountOwedUSD),
+                .makeRow(
+                    id: "deepinfra-month-spend-usd",
+                    label: "This month",
+                    value: Self.usd(self.currentMonthCostUSD),
+                    usageValue: self.currentMonthCostUSD),
+                .makeRow(
+                    id: "deepinfra-recent-spend-usd",
+                    label: "Billing-cycle spend",
+                    value: Self.usd(self.recentCostUSD),
+                    usageValue: self.recentCostUSD),
+            ])],
             updatedAt: self.updatedAt,
             identity: identity,
             dataConfidence: .exact)

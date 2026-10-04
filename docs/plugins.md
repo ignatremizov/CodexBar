@@ -189,7 +189,10 @@ return {
 Percentages must be finite and are clamped to 0–100. Window minutes are positive integers. Cost requires finite `used`
 and a three-letter uppercase currency. Dates are JavaScript `Date` values or ISO-8601 strings. Snapshot identity is
 always scoped to the manifest's instance ID. Data confidence defaults to `unknown`. Details allow at most 8 sections, 24 rows per section, 120 chart points,
-and 120 characters per detail string. Wrong types and limit violations fail the whole fetch instead of truncating it.
+and 120 characters per detail string. Detail rows may additionally carry a stable `id`, a finite numeric
+`usageValue`, and `progress: { used, total }` with finite values and a positive total. These preserve the underlying
+amounts for balance/budget displays without parsing localized display strings; unbounded balances should omit
+`progress`. Wrong types and limit violations fail the whole fetch instead of truncating it.
 An identity-only snapshot is useful for balance-only or zero-usage provider states and renders its available account,
 organization, plan/login-method, and account-ID fields in the menu and CLI. An empty object, an empty `identity` object,
 or metadata such as confidence and subscription dates without displayable usage or identity remains invalid.
