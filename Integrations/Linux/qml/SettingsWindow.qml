@@ -11,6 +11,7 @@ ApplicationWindow {
     property string feedback: ""
     property int section: 0
     property var providerOrder: []
+    property var orderedCodexAccounts: []
     function availableMetrics() {
         var seen = {}, result = [];
         desktop.usageEntries.forEach(function(entry) {
@@ -29,6 +30,13 @@ ApplicationWindow {
         var item = order.splice(index, 1)[0]; order.splice(index + offset, 0, item);
         providerOrder = order;
     }
+    function moveCodexAccount(index, offset) {
+        var nextIndex = index + offset;
+        if (index < 0 || index >= orderedCodexAccounts.length || nextIndex < 0 || nextIndex >= orderedCodexAccounts.length) return;
+        var accounts = orderedCodexAccounts.slice();
+        var item = accounts.splice(index, 1)[0]; accounts.splice(nextIndex, 0, item);
+        orderedCodexAccounts = accounts;
+    }
     onClosing: function(event) { event.accepted = false; hide(); }
     onVisibleChanged: if (visible) load()
     function load() {
@@ -46,6 +54,7 @@ ApplicationWindow {
         notices.checked = s.notifications; threshold.value = s.notifyThreshold; interval.value = s.refreshSeconds;
         noticeLow.checked = s.notifyLow; noticePace.checked = s.notifyPace; noticeReset.checked = s.notifyReset;
         providerOrder = s.providerOrder.slice();
+        orderedCodexAccounts = desktop.codexAuthFiles.slice();
         quota.currentIndex = quota.model.indexOf(s.quotaDisplay);
         reset.currentIndex = reset.model.indexOf(s.resetDisplay);
         trayStyle.currentIndex = trayStyle.model.indexOf(s.trayStyle);
@@ -148,6 +157,37 @@ ApplicationWindow {
                             Button { text: "Sign out…"; onClicked: signOut.open() }
                         }
                         Label { text: "Sign-in opens your provider CLI in a terminal. Account selection above only changes displayed usage."; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.65 }
+                    }
+                }
+                GroupBox {
+                    title: "Codex account order"
+                    Layout.fillWidth: true
+                    visible: window.section === 1 && window.orderedCodexAccounts.length > 1
+                    contentItem: ColumnLayout {
+                        spacing: 6
+                        Repeater {
+                            model: window.orderedCodexAccounts
+                            RowLayout {
+                                required property var modelData
+                                required property int index
+                                Layout.fillWidth: true
+                                Label { text: modelData.label; Layout.fillWidth: true; elide: Text.ElideRight }
+                                Button {
+                                    text: "↑"
+                                    objectName: "move-account-up:" + modelData.file
+                                    Accessible.name: "Move " + modelData.label + " up"
+                                    enabled: index > 0
+                                    onClicked: window.moveCodexAccount(index, -1)
+                                }
+                                Button {
+                                    text: "↓"
+                                    objectName: "move-account-down:" + modelData.file
+                                    Accessible.name: "Move " + modelData.label + " down"
+                                    enabled: index < window.orderedCodexAccounts.length - 1
+                                    onClicked: window.moveCodexAccount(index, 1)
+                                }
+                            }
+                        }
                     }
                 }
                 GroupBox {
@@ -398,12 +438,14 @@ ApplicationWindow {
             Label { text: "Closing windows keeps CodexBar running."; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.65; font.pixelSize: 12 }
             Button { text: "Cancel"; onClicked: window.hide() }
             Button {
+                objectName: "saveSettings"
                 text: "Save"; highlighted: true
                 onClicked: {
                     if (desktop.saveSettings({provider: provider.editText.trim(), source: source.currentText,
                         accountIndex: account.value, allAccounts: allAccounts.checked, showIdentity: identity.checked,
                         codexAuthFile: provider.editText === "codex" && codexAccount.currentIndex >= 0
                             ? codexAccount.currentValue : desktop.settings.codexAuthFile,
+                        codexAccountOrder: window.orderedCodexAccounts.map(function(account) { return account.file; }),
                         showCosts: costs.checked, showStatus: status.checked, notifications: notices.checked,
                         notifyLow: noticeLow.checked, notifyPace: noticePace.checked, notifyReset: noticeReset.checked,
                         notifyThreshold: threshold.value, refreshSeconds: interval.value,
@@ -412,7 +454,10 @@ ApplicationWindow {
                         refreshOnOpen: refreshOnOpen.checked, showTray: tray.checked, executable: executable.text.trim(),
                         codexWarmupCLI: warmupCLI.text.trim(), codexWarmupModel: warmupModel.text.trim(),
                         antigravityWarmupCLI: agyCLI.text.trim(), antigravityWarmupGeminiModel: agyGemini.text.trim(),
-                        antigravityWarmupThirdPartyModel: agyThirdParty.text.trim()})) window.feedback = "Settings saved";
+                        antigravityWarmupThirdPartyModel: agyThirdParty.text.trim()})) {
+                        window.load();
+                        window.feedback = "Settings saved";
+                    }
                 }
             }
         }

@@ -20,6 +20,10 @@
 #include <QMessageBox>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QTemporaryDir>
@@ -491,6 +495,78 @@ private slots:
         const auto preview = qEnvironmentVariable("CODEXBAR_TRAY_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
         popup.hide();
+    }
+
+    void settingsReorderAccountsAndRetainPopupCards() {
+        TrayFixture fixture;
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        QVERIFY(fixture.controller->checkAllCodexAuthFiles());
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        const auto selected = fixture.controller->settings().value("codexAuthFile");
+        const int calls = fixture.calls();
+        TrayPopup popup(*fixture.controller);
+        popup.toggleAt({400, 10});
+        QTRY_VERIFY(popup.isVisible());
+        auto *defaultTile = popup.findChild<QWidget *>("quota-row:codex:auth.json");
+        auto *mainTile = popup.findChild<QWidget *>("quota-row:codex:auth-iremizov.json");
+        auto *officeTile = popup.findChild<QWidget *>("quota-row:codex:auth-office.json");
+        auto *altTile = popup.findChild<QWidget *>("quota-row:codex:auth-iremizov2.json");
+        QVERIFY(defaultTile && mainTile && officeTile && altTile);
+        QVERIFY(defaultTile->y() > officeTile->y());
+
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", fixture.controller.get());
+        engine.load(QUrl("qrc:/qml/SettingsWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *preferences = engine.rootObjects().first();
+        preferences->setProperty("section", 1);
+        preferences->setProperty("visible", true);
+        QTest::qWait(50);
+        const auto findControl = [&](const QString &name) -> QQuickItem * {
+            QList<QQuickItem *> pending{qobject_cast<QQuickWindow *>(preferences)->contentItem()};
+            while (!pending.isEmpty()) {
+                auto *item = pending.takeLast();
+                if (item->objectName() == name) return item;
+                pending.append(item->childItems());
+            }
+            return nullptr;
+        };
+        for (int index = 0; index < 6; ++index) {
+            auto *up = findControl("move-account-up:auth.json");
+            QVERIFY(up);
+            QVERIFY(up->property("enabled").toBool());
+            QVERIFY(QMetaObject::invokeMethod(up, "clicked"));
+            QCoreApplication::processEvents();
+        }
+        auto *firstUp = findControl("move-account-up:auth.json");
+        QVERIFY(firstUp);
+        QVERIFY(!firstUp->property("enabled").toBool());
+        for (int index = 0; index < 4; ++index) {
+            auto *up = findControl("move-account-up:auth-office.json");
+            QVERIFY(up);
+            QVERIFY(QMetaObject::invokeMethod(up, "clicked"));
+            QCoreApplication::processEvents();
+        }
+        // Moving controls alone does not change the saved or displayed order.
+        QVERIFY(fixture.controller->settings().value("codexAccountOrder").toStringList().isEmpty());
+        QVERIFY(defaultTile->y() > officeTile->y());
+        auto *save = findControl("saveSettings");
+        QVERIFY(save);
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        const QStringList expected{"auth.json", "auth-iremizov.json", "auth-office.json",
+            "auth-iremizov2.json", "auth-iremizov3.json", "auth-iremizov4.json", "auth-iremizov5.json"};
+        QCOMPARE(fixture.controller->settings().value("codexAccountOrder").toStringList(), expected);
+        QTRY_VERIFY(defaultTile->y() < mainTile->y());
+        QVERIFY(mainTile->y() < officeTile->y());
+        QVERIFY(officeTile->y() < altTile->y());
+        QCOMPARE(popup.findChild<QWidget *>("quota-row:codex:auth.json"), defaultTile);
+        QCOMPARE(popup.findChild<QWidget *>("quota-row:codex:auth-office.json"), officeTile);
+        QCOMPARE(fixture.controller->settings().value("codexAuthFile"), selected);
+        QTest::qWait(100);
+        QCOMPARE(fixture.calls(), calls);
+        QCOMPARE(preferences->property("feedback").toString(), QString("Settings saved"));
+        const auto preview = qEnvironmentVariable("CODEXBAR_ACCOUNT_ORDER_PREVIEW");
+        if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
     }
 
     void antigravityWeeklyDailyAndFollowupControlsUseOwnProfileAndNotesFit() {

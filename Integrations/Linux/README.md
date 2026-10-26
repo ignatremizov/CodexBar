@@ -312,6 +312,12 @@ can be resolved and are otherwise kept only for the running session. Opening the
 panel does not fetch unchecked accounts. Symlinks and nested relative auth paths
 are not used.
 
+In **Settings → Providers → Codex account order**, move accounts up or down and
+save to choose their order in the popup, dashboard, and account controls.
+Reordering keeps the selected account and cached readings. It does not check
+accounts or change their warm-up schedules. New accounts appear after the saved
+order, in filename order.
+
 Closing a window leaves the backend running. Quit from the usage window or tray,
 or use `codexbar-linux --quit`. Launching again opens the existing process.
 Preferences live in `$XDG_CONFIG_HOME/codexbar/linux.json` (normally `~/.config`),

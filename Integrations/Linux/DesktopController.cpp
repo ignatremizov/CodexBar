@@ -164,6 +164,25 @@ bool DesktopController::validate(QVariantMap &values) {
         m_configError = "Codex auth file must be a filename inside CODEX_HOME."; return false;
     }
     values["codexAuthFile"] = authFile;
+    const auto accountOrder = values.value("codexAccountOrder");
+    if (accountOrder.typeId() != QMetaType::QStringList && accountOrder.typeId() != QMetaType::QVariantList) {
+        m_configError = "Codex account order must be a list of account filenames."; return false;
+    }
+    const auto orderedFiles = accountOrder.toList();
+    if (orderedFiles.size() > 512) { m_configError = "Too many accounts in the Codex account order."; return false; }
+    QStringList uniqueFiles;
+    for (const auto &value : orderedFiles) {
+        const auto name = value.toString();
+        if (value.typeId() != QMetaType::QString || name.size() > 255 || !name.startsWith("auth") ||
+            !name.endsWith(".json") || name.contains('/') || name.contains('\\') || uniqueFiles.contains(name) ||
+            std::any_of(name.cbegin(), name.cend(), [](QChar character) {
+                return character.category() == QChar::Other_Control;
+            })) {
+            m_configError = "Codex account order contains an invalid or duplicate filename."; return false;
+        }
+        uniqueFiles.append(name);
+    }
+    values["codexAccountOrder"] = uniqueFiles;
     const auto cli = values.value("codexWarmupCLI").toString().trimmed();
     const auto model = values.value("codexWarmupModel").toString().trimmed();
     if (cli.isEmpty() || cli.size() > 4096 || cli.contains('\n') || cli.contains(QChar(0)) ||
@@ -197,6 +216,7 @@ void DesktopController::loadSettings(const QString &cliOverride) {
         {"notifyLow", true}, {"notifyPace", true}, {"notifyReset", true},
         {"hiddenMetrics", QStringList{}}, {"metricOrder", QStringList{}},
         {"warningColors", true}, {"trayStyle", "meters"}, {"followOmarchyTheme", false}, {"codexAuthFile", ""},
+        {"codexAccountOrder", QStringList{}},
         {"codexWarmupCLI", "codex"}, {"codexWarmupModel", CodexWarmup::defaultModel},
         {"antigravityWarmupCLI", qEnvironmentVariable("ANTIGRAVITY_CLI_PATH", "agy")},
         {"antigravityWarmupGeminiModel", "gemini-3.8-flash-medium"}, {"antigravityWarmupThirdPartyModel", "claude-sonnet-4-6"}};
@@ -343,6 +363,14 @@ QVariantList DesktopController::codexAuthFiles() const {
         result.append(QVariantMap{{"file", name}, {"label", codexAuthLabel(name)}, {"selected", isSelected},
             {"usageSummary", codexAuthUsageSummary(name)}, {"remaining", remaining}});
     }
+    const auto order = m_settings.value("codexAccountOrder").toStringList();
+    const auto rank = [&](const QVariant &account) {
+        const int index = order.indexOf(account.toMap().value("file").toString());
+        return index < 0 ? order.size() : index;
+    };
+    std::stable_sort(result.begin(), result.end(), [&](const QVariant &a, const QVariant &b) {
+        return rank(a) < rank(b);
+    });
     return result;
 }
 

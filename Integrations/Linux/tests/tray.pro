@@ -1,4 +1,4 @@
-QT += core gui widgets qml network dbus testlib
+QT += core gui widgets qml quick network dbus testlib
 CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = tst_tray

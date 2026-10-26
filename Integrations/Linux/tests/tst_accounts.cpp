@@ -3,6 +3,8 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QJsonDocument>
+#include <QScopeGuard>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -160,6 +162,124 @@ private slots:
         if (originalXdgConfig.isNull()) qunsetenv("XDG_CONFIG_HOME"); else qputenv("XDG_CONFIG_HOME", originalXdgConfig);
         qunsetenv("CODEX_AUTH_TEST_LOG");
         qunsetenv("CODEX_AUTH_TEST_DELAY");
+    }
+
+    void accountOrderPersistsWithoutChangingSelectionOrCheckingAccounts() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QHash<QByteArray, QByteArray> original;
+        for (const auto *key : {"HOME", "CODEX_HOME", "CODEX_AUTH_FILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"})
+            original.insert(key, qgetenv(key));
+        const auto restore = qScopeGuard([&] {
+            for (auto it = original.cbegin(); it != original.cend(); ++it)
+                if (it.value().isNull()) qunsetenv(it.key().constData());
+                else qputenv(it.key().constData(), it.value());
+        });
+        qputenv("HOME", temporary.path().toUtf8());
+        qputenv("CODEX_HOME", temporary.filePath("codex").toUtf8());
+        qunsetenv("CODEX_AUTH_FILE");
+        qputenv("XDG_CONFIG_HOME", temporary.filePath("config").toUtf8());
+        qputenv("XDG_CACHE_HOME", temporary.filePath("cache").toUtf8());
+        QVERIFY(QDir().mkpath(temporary.filePath("codex")));
+        const auto addAccount = [&](const QString &name) {
+            QFile file(temporary.filePath("codex/" + name));
+            return file.open(QIODevice::WriteOnly) && file.write("{}") == 2;
+        };
+        for (const auto &name : {"auth.json", "auth-main.json", "auth-main2.json", "auth-office.json"})
+            QVERIFY(addAccount(name));
+
+        const auto cliPath = temporary.filePath("fake-cli");
+        const auto logPath = temporary.filePath("calls");
+        QFile cli(cliPath);
+        QVERIFY(cli.open(QIODevice::WriteOnly));
+        const auto script = QByteArray("#!/bin/sh\nprintf '%s\\n' \"$1\" >> '") + logPath.toUtf8() +
+            "'\nprintf '[]'\n";
+        QCOMPARE(cli.write(script), qint64(script.size()));
+        cli.close();
+        QVERIFY(cli.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto files = [](const QVariantList &accounts, const QString &field = "file") {
+            QStringList names;
+            for (const auto &account : accounts) names.append(account.toMap().value(field).toString());
+            return names;
+        };
+        const auto calls = [&] {
+            QFile file(logPath);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        auto controller = std::make_unique<DesktopController>(cliPath);
+        QTest::qWait(100);
+        QTRY_VERIFY_WITH_TIMEOUT(!controller->busy(), 3000);
+        QCOMPARE(files(controller->codexAuthFiles()),
+            (QStringList{"auth-main.json", "auth-main2.json", "auth-office.json", "auth.json"}));
+        const auto before = calls();
+        QVERIFY(!before.isEmpty());
+        const QStringList order{"auth-missing.json", "auth.json", "auth-office.json"};
+        QVERIFY(controller->saveSettings({{"codexAccountOrder", order}}));
+        const QStringList expected{"auth.json", "auth-office.json", "auth-main.json", "auth-main2.json"};
+        QCOMPARE(files(controller->codexAuthFiles()), expected);
+        QCOMPARE(files(controller->usageEntries(), "authFile"), expected);
+        QCOMPARE(files(controller->codexWarmupAccounts()), expected);
+        QVERIFY(controller->codexAuthFiles().first().toMap().value("selected").toBool());
+        QCOMPARE(controller->settings().value("codexAuthFile").toString(), QString());
+        QTest::qWait(100);
+        QCOMPARE(calls(), before);
+        QVERIFY(!QFile::exists(temporary.filePath("config/codexbar/warmup.json")));
+
+        QFile settings(temporary.filePath("config/codexbar/linux.json"));
+        QVERIFY(settings.open(QIODevice::ReadOnly));
+        const auto saved = QJsonDocument::fromJson(settings.readAll()).object().toVariantMap();
+        QCOMPARE(saved.value("codexAccountOrder").toStringList(), order);
+        controller.reset();
+        controller = std::make_unique<DesktopController>(cliPath);
+        QCOMPARE(files(controller->codexAuthFiles()), expected);
+        QVERIFY(controller->configError().isEmpty());
+        QVERIFY(addAccount("auth-added.json"));
+        QCOMPARE(files(controller->codexAuthFiles()),
+            (QStringList{"auth.json", "auth-office.json", "auth-added.json", "auth-main.json", "auth-main2.json"}));
+        QVERIFY(controller->saveSettings({{"codexAccountOrder", QStringList{}}}));
+        QCOMPARE(files(controller->codexAuthFiles()),
+            (QStringList{"auth-added.json", "auth-main.json", "auth-main2.json", "auth-office.json", "auth.json"}));
+    }
+
+    void invalidAccountOrdersAreRejected() {
+        QTemporaryDir temporary;
+        QVERIFY(temporary.isValid());
+        QHash<QByteArray, QByteArray> original;
+        for (const auto *key : {"HOME", "CODEX_HOME", "CODEX_AUTH_FILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"})
+            original.insert(key, qgetenv(key));
+        const auto restore = qScopeGuard([&] {
+            for (auto it = original.cbegin(); it != original.cend(); ++it)
+                if (it.value().isNull()) qunsetenv(it.key().constData());
+                else qputenv(it.key().constData(), it.value());
+        });
+        qputenv("HOME", temporary.path().toUtf8());
+        qputenv("CODEX_HOME", temporary.filePath("codex").toUtf8());
+        qunsetenv("CODEX_AUTH_FILE");
+        qputenv("XDG_CONFIG_HOME", temporary.path().toUtf8());
+        qputenv("XDG_CACHE_HOME", temporary.filePath("cache").toUtf8());
+        // Validation is synchronous; queued startup probes never run in this test.
+        DesktopController controller("/nonexistent/codexbar-account-order-fixture");
+        QStringList oversized;
+        for (int index = 0; index < 513; ++index) oversized.append("auth.json");
+        const QList<QVariant> invalid{
+            QString("auth.json"),
+            QVariantList{42},
+            QStringList{"auth.json", "auth.json"},
+            QStringList{"../auth.json"},
+            QStringList{"auth-nested/other.json"},
+            QStringList{"auth-nested\\other.json"},
+            QStringList{"auth-\nother.json"},
+            QStringList{"config.json"},
+            QStringList{""},
+            QStringList{"auth-" + QString(250, 'x') + ".json"},
+            oversized,
+        };
+        for (const auto &order : invalid) {
+            QVERIFY(!controller.saveSettings({{"codexAccountOrder", order}}));
+            QVERIFY(!controller.configError().isEmpty());
+            QVERIFY(controller.settings().value("codexAccountOrder").toStringList().isEmpty());
+            QVERIFY(!QFile::exists(temporary.filePath("codexbar/linux.json")));
+        }
     }
 };
 
