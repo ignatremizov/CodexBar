@@ -35,6 +35,10 @@ def unit_text(binary, environment):
 Description=CodexBar quota indicator and scheduled warm-ups
 PartOf=graphical-session.target
 After=graphical-session-pre.target
+# Qt reads the initial X11 DPI when constructing QApplication. At GNOME login
+# the graphical target can start us before gsd-xsettings publishes the UI scale.
+# Ordering only: do not pull GNOME services into other desktop sessions.
+After=org.gnome.SettingsDaemon.XSettings.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 

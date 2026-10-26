@@ -21,12 +21,22 @@ class UserServiceTests(unittest.TestCase):
             'DISPLAY': ':99', 'XAUTHORITY': '/stale/auth', 'DBUS_SESSION_BUS_ADDRESS': 'private-bus',
             'OPENAI_API_KEY': 'PRIVATE-CREDENTIAL', 'CODEX_AUTH_FILE': 'auth-do-not-capture.json'})
         for text in ['PartOf=graphical-session.target', 'After=graphical-session-pre.target',
+                     'After=org.gnome.SettingsDaemon.XSettings.service',
                      'WantedBy=graphical-session.target', '--background --service', 'Restart=on-failure',
                      'KillMode=control-group', 'TimeoutStopSec=20', 'RestartSec=5']:
             self.assertIn(text, unit)
         for text in ['PRIVATE-CREDENTIAL', ':99', '/stale/auth', 'private-bus', 'auth-do-not-capture',
                      'After=graphical-session.target', 'WantedBy=default.target', 'ExecStop=', 'Restart=always']:
             self.assertNotIn(text, unit)
+
+    def test_desktop_scaling_order_does_not_start_gnome_or_force_a_scale(self):
+        unit = service.unit_text('/home/user/.local/bin/codexbar-linux', {})
+        self.assertIn('After=org.gnome.SettingsDaemon.XSettings.service', unit)
+        for line in unit.splitlines():
+            if line.startswith(('Wants=', 'Requires=', 'BindsTo=')):
+                self.assertNotIn('org.gnome.SettingsDaemon', line)
+        self.assertNotIn('QT_SCALE_FACTOR', unit)
+        self.assertNotIn('QT_FONT_DPI', unit)
 
     def test_paths_are_escaped_for_systemd_not_shell(self):
         self.assertEqual(service.quote('/tmp/a b%$"\\', command=True), '"/tmp/a b%%$$\\"\\\\"')

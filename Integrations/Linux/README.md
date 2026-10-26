@@ -200,6 +200,13 @@ Closing the popup or dashboard does not quit. Open CodexBar from the application
 launcher to start its service again and open the requested window. The existing
 **Start at login** toggle controls service enablement, not a second XDG process.
 
+On GNOME/X11, the unit is ordered after `org.gnome.SettingsDaemon.XSettings.service`
+so Qt sees the desktop's DPI at startup instead of caching the pre-login 100% scale.
+This is an ordering dependency only; it does not start GNOME services on other
+desktops. There is no forced `QT_SCALE_FACTOR`, so existing mixed-monitor scales
+remain controlled by the desktop. If an older running instance has the wrong
+scale, update with `make install-linux` to install the ordering fix and restart it.
+
 ```sh
 systemctl --user status codexbar.service
 journalctl --user -u codexbar.service -n 50
