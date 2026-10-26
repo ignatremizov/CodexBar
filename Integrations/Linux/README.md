@@ -318,6 +318,11 @@ Reordering keeps the selected account and cached readings. It does not check
 accounts or change their warm-up schedules. New accounts appear after the saved
 order, in filename order.
 
+Codex account names use subtle subscription colours: blue for Pro and Plus/Go,
+slate for Free, and teal for workspace plans. Hover a name to see the
+reported plan. Colours use the last known reading; unknown plans keep the
+normal text colour. Quota bars and warning colours remain independent.
+
 Closing a window leaves the backend running. Quit from the usage window or tray,
 or use `codexbar-linux --quit`. Launching again opens the existing process.
 Preferences live in `$XDG_CONFIG_HOME/codexbar/linux.json` (normally `~/.config`),

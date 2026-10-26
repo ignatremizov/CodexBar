@@ -79,6 +79,7 @@ public:
         auto *header = new QHBoxLayout;
         header->setSpacing(5);
         m_title = textLabel({}, 14, true, this);
+        m_title->setObjectName("account-title");
         m_selected = textLabel("Selected", 10, true, this);
         m_selected->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
         m_selected->setStyleSheet("color:#315fb2; background:transparent; border:none;");
@@ -217,8 +218,16 @@ public:
         const auto colors = quotaColors(remaining);
         const bool selected = entry.value("selected").toBool();
         const bool used = m_controller.settings().value("quotaDisplay") == "used";
+        const auto planStyle = m_provider == "codex" ?
+            m_controller.codexPlanStyle(entry.value("plan").toString()) : QVariantMap{};
+        const auto planLabel = planStyle.value("label").toString();
+        const auto planColor = planStyle.value("color").toString();
         m_title->setText(title);
-        m_title->setToolTip(title);
+        m_title->setToolTip(planLabel.isEmpty() ? title : title + " · " + planLabel);
+        m_title->setAccessibleDescription(planLabel);
+        const auto titleStyle = QString("color:%1; background:transparent; border:none;")
+            .arg(planColor.isEmpty() ? QString("#203148") : planColor);
+        if (m_title->styleSheet() != titleStyle) m_title->setStyleSheet(titleStyle);
         m_selected->setVisible(selected);
         m_value->setText(!numeric.isEmpty() ? numeric.value("displayValue").toString() :
             remaining < 0 ? "—" : QString("%1%").arg(used ? 100 - remaining : remaining));

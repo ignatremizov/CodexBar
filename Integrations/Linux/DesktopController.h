@@ -68,6 +68,7 @@ public:
     Q_INVOKABLE bool metricVisible(const QString &provider, const QString &key) const;
     Q_INVOKABLE bool setMetricVisible(const QString &provider, const QString &key, bool visible);
     Q_INVOKABLE bool moveMetric(const QString &provider, const QString &key, int direction);
+    QVariantMap codexPlanStyle(const QString &plan) const;
     QVariantList entries() const { return m_entries; }
     QVariantList spending() const { return m_spending; }
     QVariantMap settings() const { return m_settings; }

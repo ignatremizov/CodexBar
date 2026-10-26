@@ -9,6 +9,7 @@ Frame {
     property color accent: palette.highlight
     readonly property bool compactCodexAccount: entry.provider === "codex" && !!entry.authFile
     readonly property bool compactQuotaCard: compactCodexAccount || entry.provider === "antigravity"
+    readonly property var planStyle: Usage.codexPlanStyle(entry.plan, palette.window.hslLightness < 0.5)
     padding: compactCodexAccount ? 8 : compactQuotaCard ? 10 : 14
     Layout.fillWidth: true
     contentItem: ColumnLayout {
@@ -17,11 +18,18 @@ Frame {
         RowLayout {
             Layout.fillWidth: true
             Label {
+                id: accountTitle
+                objectName: "account-title"
                 text: root.compactCodexAccount ? (root.entry.accountLabel || root.entry.authFile) : Usage.providerName(root.entry.provider)
+                color: root.compactCodexAccount && root.planStyle.color ? root.planStyle.color : palette.text
+                Accessible.description: root.compactCodexAccount ? root.planStyle.label : ""
                 font.bold: true
                 font.pixelSize: root.compactCodexAccount ? 15 : 18
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
+                ToolTip.visible: titleHover.hovered && root.compactCodexAccount && root.planStyle.label !== ""
+                ToolTip.text: root.planStyle.label
+                HoverHandler { id: titleHover }
             }
             Label { text: root.entry.selected ? "Selected" : ""; visible: text !== ""; opacity: 0.65 }
             Label {

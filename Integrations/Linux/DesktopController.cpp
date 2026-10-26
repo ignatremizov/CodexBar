@@ -41,7 +41,7 @@ void stop(QProcess &process) {
 }
 
 DesktopController::DesktopController(const QString &cliOverride, QObject *parent) : QObject(parent) {
-    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, resetText:resetText, pace:pace, freshness:freshness, metricText:metricText, metricAutoHidden:metricAutoHidden, orderedMetrics:orderedMetrics");
+    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, resetText:resetText, pace:pace, freshness:freshness, metricText:metricText, metricAutoHidden:metricAutoHidden, orderedMetrics:orderedMetrics, codexPlanStyle:codexPlanStyle");
     m_noticeModel = module(m_engine, ":/Shared/Notifications.js", "transition:transition, delivered:delivered, summary:summary");
     m_noticeState = m_engine.newObject();
     loadSettings(cliOverride);
@@ -109,6 +109,10 @@ DesktopController::~DesktopController() {
 
 QJSValue DesktopController::call(const QJSValue &model, const QString &function, const QJSValueList &args) const {
     return model.property(function).call(args);
+}
+
+QVariantMap DesktopController::codexPlanStyle(const QString &plan) const {
+    return call(m_usageModel, "codexPlanStyle", {plan}).toVariant().toMap();
 }
 
 bool DesktopController::validate(QVariantMap &values) {

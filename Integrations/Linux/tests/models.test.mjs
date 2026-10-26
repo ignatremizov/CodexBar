@@ -14,6 +14,25 @@ const row = (accountKey, remaining, bucket = 'healthy', reset = '2030-01-08') =>
         paceInfo: {bucket, text: 'At this pace: runs out in 2d'}}]
 });
 
+test('subscription tints distinguish known plans and leave unknown plans neutral', () => {
+    const plans = ['free', 'plus', 'pro', 'business'];
+    assert.equal(new Set(plans.map(plan => usage.codexPlanStyle(plan).color)).size, plans.length);
+    for (const plan of plans) {
+        const light = usage.codexPlanStyle(plan);
+        const dark = usage.codexPlanStyle(` ${plan.toUpperCase()} `, true);
+        assert.match(light.color, /^#[0-9a-f]{6}$/);
+        assert.match(dark.color, /^#[0-9a-f]{6}$/);
+        assert.notEqual(light.color, dark.color);
+        assert.equal(light.label, dark.label);
+    }
+    assert.equal(usage.codexPlanStyle(' Pro ').label, 'Pro');
+    assert.equal(usage.codexPlanStyle('free_workspace').color, usage.codexPlanStyle('free').color);
+    for (const plan of [null, undefined, '', 'unknown', 'future-plan', 'constructor', '__proto__']) {
+        assert.equal(usage.codexPlanStyle(plan).label, '');
+        assert.equal(usage.codexPlanStyle(plan, true).color, '');
+    }
+});
+
 test('account activity groups UTC weeks and cumulative supplied days without adding missing dates', () => {
     const activity = {summary: {lifetimeTokens: 99999}, dailyUsageBuckets: [
         {startDate: '2030-01-06', tokens: 1000}, // Sunday

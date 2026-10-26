@@ -21,6 +21,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickWindow>
@@ -89,6 +90,8 @@ values={'auth.json':0,'auth-office.json':3,'auth-iremizov.json':11,'auth-iremizo
 left=state.get('remaining',values.get(auth,65))
 usage={'updatedAt':datetime.datetime.now(datetime.timezone.utc).isoformat(),
        'primary':{'usedPercent':100-left,'windowMinutes':10080,'resetsAt':reset}}
+if auth in state.get('plans',{}):
+    usage['identity']={'loginMethod':state['plans'][auth]}
 if provider=='antigravity':
     usage['extraRateWindows']=[{'id':'antigravity-quota-summary-'+k,'title':name,
         'window':{'usedPercent':100-left,'windowMinutes':minutes,'resetsAt':
@@ -495,6 +498,88 @@ private slots:
         const auto preview = qEnvironmentVariable("CODEXBAR_TRAY_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
         popup.hide();
+    }
+
+    void subscriptionTintsUpdateAccountNamesWithoutChangingQuotaColors() {
+        TrayFixture fixture;
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        fixture.write("control.json", R"({"plans":{"auth.json":"pro","auth-office.json":"plus","auth-iremizov2.json":"free"}})");
+        QVERIFY(fixture.controller->checkAllCodexAuthFiles());
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        TrayPopup popup(*fixture.controller);
+        popup.toggleAt({400, 10});
+        QTest::qWait(80);
+        auto *pro = popup.findChild<QWidget *>("quota-row:codex:auth.json");
+        auto *plus = popup.findChild<QWidget *>("quota-row:codex:auth-office.json");
+        auto *free = popup.findChild<QWidget *>("quota-row:codex:auth-iremizov2.json");
+        auto *unknown = popup.findChild<QWidget *>("quota-row:codex:auth-iremizov.json");
+        QVERIFY(pro && plus && free && unknown);
+        auto *proTitle = pro->findChild<QLabel *>("account-title");
+        auto *plusTitle = plus->findChild<QLabel *>("account-title");
+        auto *freeTitle = free->findChild<QLabel *>("account-title");
+        auto *unknownTitle = unknown->findChild<QLabel *>("account-title");
+        QVERIFY(proTitle && plusTitle && freeTitle && unknownTitle);
+        QCOMPARE(proTitle->palette().color(QPalette::WindowText), QColor("#285a85"));
+        QCOMPARE(plusTitle->palette().color(QPalette::WindowText), QColor("#3c6094"));
+        QCOMPARE(freeTitle->palette().color(QPalette::WindowText), QColor("#58677a"));
+        QCOMPARE(unknownTitle->palette().color(QPalette::WindowText), QColor("#203148"));
+        QCOMPARE(proTitle->toolTip(), QString("default · Pro"));
+        QCOMPARE(freeTitle->accessibleDescription(), QString("Free"));
+        QCOMPARE(unknownTitle->toolTip(), unknownTitle->text());
+        const auto surface = pro->grab().toImage().pixelColor(3, 40);
+        QCOMPARE(surface, QColor("#fbe7e5"));
+        auto *bar = pro->findChild<QProgressBar *>();
+        QVERIFY(bar);
+        const auto quotaStyle = bar->styleSheet();
+        const int calls = fixture.calls();
+        popup.syncNow();
+        QCOMPARE(fixture.calls(), calls);
+        const auto preview = qEnvironmentVariable("CODEXBAR_PLAN_PREVIEW");
+        if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
+
+        fixture.write("control.json", R"({"plans":{"auth.json":"free"}})");
+        QVERIFY(fixture.controller->checkCodexAuthFile("auth.json"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        popup.syncNow();
+        QCOMPARE(pro->findChild<QLabel *>("account-title"), proTitle);
+        QCOMPARE(proTitle->palette().color(QPalette::WindowText), QColor("#58677a"));
+        QCOMPARE(proTitle->toolTip(), QString("default · Free"));
+        QCOMPARE(pro->grab().toImage().pixelColor(3, 40), surface);
+        QCOMPARE(bar->styleSheet(), quotaStyle);
+        QCOMPARE(plusTitle->palette().color(QPalette::WindowText), QColor("#3c6094"));
+    }
+
+    void dashboardSubscriptionTintsFollowPaletteAndProvider() {
+        TrayFixture fixture;
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        QQmlEngine engine;
+        engine.rootContext()->setContextProperty("desktop", fixture.controller.get());
+        QQmlComponent component(&engine);
+        component.setData(
+            "import QtQuick\n"
+            "import QtQuick.Controls\n"
+            "import \"qrc:/qml\"\n"
+            "UsageCard {\n"
+            "    property bool dark: false\n"
+            "    width: 360\n"
+            "    palette.window: dark ? '#202530' : '#f6f8fb'\n"
+            "    palette.text: dark ? '#e5e9ef' : '#203148'\n"
+            "    entry: ({provider: 'codex', authFile: 'auth.json', accountLabel: 'Example', plan: 'pro', windows: []})\n"
+            "}\n", QUrl("qrc:/plan-preview.qml"));
+        QScopedPointer<QObject> card(component.create());
+        QVERIFY2(card, qPrintable(component.errorString()));
+        auto *title = card->findChild<QObject *>("account-title");
+        QVERIFY(title);
+        QCOMPARE(title->property("color").value<QColor>(), QColor("#285a85"));
+        card->setProperty("dark", true);
+        QCOMPARE(title->property("color").value<QColor>(), QColor("#a9c6ea"));
+        card->setProperty("entry", QVariantMap{{"provider", "codex"}, {"authFile", "auth.json"},
+            {"accountLabel", "Example"}, {"plan", "unknown"}, {"windows", QVariantList{}}});
+        QCOMPARE(title->property("color").value<QColor>(), QColor("#e5e9ef"));
+        card->setProperty("entry", QVariantMap{{"provider", "antigravity"}, {"plan", "pro"}, {"windows", QVariantList{}}});
+        QCOMPARE(title->property("color").value<QColor>(), QColor("#e5e9ef"));
+        card->setProperty("dark", false);
+        QCOMPARE(title->property("color").value<QColor>(), QColor("#203148"));
     }
 
     void settingsReorderAccountsAndRetainPopupCards() {

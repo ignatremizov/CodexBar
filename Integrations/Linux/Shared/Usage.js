@@ -106,6 +106,26 @@ function freshness(entry, now) {
     return text + (entry.checking ? " · checking…" : "");
 }
 
+function codexPlanStyle(plan, dark) {
+    var key = String(plan || "").trim().toLowerCase();
+    var styles = {
+        guest: ["Guest", "#58677a", "#b2bdcc"],
+        free: ["Free", "#58677a", "#b2bdcc"],
+        free_workspace: ["Free workspace", "#58677a", "#b2bdcc"],
+        go: ["Go", "#3c6094", "#a0bdee"],
+        plus: ["Plus", "#3c6094", "#a0bdee"],
+        pro: ["Pro", "#285a85", "#a9c6ea"],
+        team: ["Team", "#326774", "#9cc9d5"],
+        business: ["Business", "#326774", "#9cc9d5"],
+        enterprise: ["Enterprise", "#326774", "#9cc9d5"],
+        education: ["Education", "#326774", "#9cc9d5"],
+        edu: ["Education", "#326774", "#9cc9d5"],
+        k12: ["Education", "#326774", "#9cc9d5"]
+    };
+    var style = Object.prototype.hasOwnProperty.call(styles, key) ? styles[key] : null;
+    return style ? {label: style[0], color: style[dark ? 2 : 1]} : {label: "", color: ""};
+}
+
 function rows(text, showIdentity, includeIdentityHint) {
     var decoded = JSON.parse(text);
     var entries = Array.isArray(decoded) ? decoded : [decoded];
