@@ -60,6 +60,13 @@ let package = Package(
     targets: {
         var targets: [Target] = [
             .target(
+                name: "CDispatchPriority",
+                path: "Sources/CDispatchPriority",
+                exclude: ["README.md"],
+                publicHeadersPath: "include",
+                cSettings: [.define("_GNU_SOURCE")],
+                linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
+            .target(
                 name: "CQuickJS",
                 path: "Sources/CQuickJS",
                 exclude: ["README.md", "LICENSE"],
@@ -99,6 +106,7 @@ let package = Package(
                 name: "CodexBarCLI",
                 dependencies: [
                     "CodexBarCore",
+                    .target(name: "CDispatchPriority", condition: .when(platforms: [.linux])),
                     .product(name: "Commander", package: "Commander"),
                     .product(name: "Crypto", package: "swift-crypto"),
                 ],
@@ -106,7 +114,10 @@ let package = Package(
                 swiftSettings: [
                     .enableUpcomingFeature("StrictConcurrency"),
                 ],
-                linkerSettings: sqlite3LinkerSettings),
+                linkerSettings: sqlite3LinkerSettings + [
+                    // Make the app-local fallback visible to dynamically linked libdispatch.
+                    .unsafeFlags(["-Xlinker", "--export-dynamic-symbol=setpriority"], .when(platforms: [.linux])),
+                ]),
             // Crash-test subprocess: tests SIGKILL it mid-save to prove the cost store's
             // save cycle is atomic. Not shipped; built only as a test dependency.
             .executableTarget(

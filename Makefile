@@ -35,6 +35,7 @@ build:
 	swift build
 
 test:
+	python3 Scripts/test_linux_dispatch_priority.py
 	./Scripts/test.sh
 
 test-fast:

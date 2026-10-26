@@ -122,6 +122,13 @@ for uninstall paths.
 
 ## Build and install
 
+The Linux CLI includes an [app-local dispatch priority fallback](../../Sources/CDispatchPriority/README.md)
+for dynamically linked Swift.
+If Linux refuses a Swift dispatch worker's priority boost, that CLI process keeps
+the worker's existing OS priority and stops retrying boosts. A fresh process checks
+again. Other scheduling errors remain visible; no elevated permissions, global
+runtime changes, or log filtering are required. macOS is unchanged.
+
 Requires Linux, C++17, make, qmake6, and Qt 6.4 or newer: Base, Declarative/Quick,
 Quick Controls, Network, D-Bus, and SVG icon support. Install Qt's Wayland plugin
 for Wayland sessions. On Arch/Omarchy these are `base-devel qt6-base

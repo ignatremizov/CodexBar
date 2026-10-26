@@ -1,6 +1,7 @@
 import CodexBarCore
 import Commander
 #if os(Linux)
+import CDispatchPriority
 import CoreFoundation
 #endif
 #if canImport(Darwin)
@@ -18,6 +19,9 @@ import FoundationNetworking
 @main
 enum CodexBarCLI {
     static func main() async {
+        #if os(Linux)
+        codexbar_dispatch_priority_link()
+        #endif
         if CodexBarCoreResourceSmoke.isRequested() {
             #if canImport(Darwin)
             Darwin.exit(CodexBarCoreResourceSmoke.run())
