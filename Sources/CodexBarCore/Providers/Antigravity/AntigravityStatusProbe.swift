@@ -257,6 +257,9 @@ public struct AntigravityStatusSnapshot: Sendable {
 
             return sortedBuckets.map { bucket in
                 let bucketTitle = Self.displayTitle(forQuotaBucket: bucket)
+                // This is a separate model quota, not the shared Gemini pool.
+                // Its stable ID disambiguates sources that still use a generic group name.
+                let scopedTitle = bucket.bucketId == "gemini-argon-wtu-weekly" ? "Gemini 4 Argon" : groupTitle
                 let remainingPercent = Self.remainingPercent(from: bucket.remainingFraction)
                 let usedPercent = remainingPercent.map { 100 - $0 } ?? 0
                 let window = RateWindow(
@@ -266,7 +269,7 @@ public struct AntigravityStatusSnapshot: Sendable {
                     resetDescription: bucket.resetDescription)
                 return NamedRateWindow(
                     id: Self.quotaSummaryWindowID(for: bucket),
-                    title: "\(groupTitle) \(bucketTitle)",
+                    title: "\(scopedTitle) \(bucketTitle)",
                     window: window,
                     usageKnown: !bucket.disabled && bucket.remainingFraction != nil)
             }
@@ -291,7 +294,8 @@ public struct AntigravityStatusSnapshot: Sendable {
     private static func displayTitle(forQuotaGroup group: AntigravityQuotaSummaryGroup) -> String {
         let title = group.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowercasedTitle = title.lowercased()
-        if lowercasedTitle.contains("gemini") {
+        // Shorten only the shared group; named model pools must retain their scope.
+        if ["gemini", "gemini models"].contains(lowercasedTitle) {
             return "Gemini"
         }
         if lowercasedTitle.contains("claude") || lowercasedTitle.contains("gpt") {

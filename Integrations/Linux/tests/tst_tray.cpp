@@ -98,6 +98,10 @@ if provider=='antigravity':
           (datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(hours=3,minutes=38)).isoformat() if minutes==300 else reset}}
         for k,name,left,minutes in [('gemini-5h','Gemini 5-hour',95,300),('gemini-weekly','Gemini weekly',48,10080),
                                   ('3p-5h','Claude/GPT 5-hour',99,300),('3p-weekly','Claude/GPT weekly',83,10080)]]
+    if state.get('argon'):
+        usage['extraRateWindows'].insert(2, {'id':'antigravity-quota-summary-gemini-argon-wtu-weekly',
+            'title':'Gemini 4 Argon weekly','window':{'usedPercent':13,'windowMinutes':10080,
+            'resetsAt':(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=6)).isoformat()}})
 if provider=='fireworks':
     usage={'providerCost':{'used':23.45,'limit':0,'currencyCode':'USD','period':'Last 30 days'}}
 print(json.dumps([{'provider':provider,'usage':usage}]))
@@ -498,6 +502,46 @@ private slots:
         const auto preview = qEnvironmentVariable("CODEXBAR_TRAY_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
         popup.hide();
+    }
+
+    void argonWeeklyCardIsSeparateAndDoesNotInheritSharedPoolPingControls() {
+        TrayFixture fixture;
+        QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        fixture.write("control.json", R"({"argon":true})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        QString accountKey;
+        for (const auto &entry : fixture.controller->usageEntries())
+            if (entry.toMap().value("provider") == "antigravity") accountKey = entry.toMap().value("accountKey").toString();
+        const auto prefix = "quota-row:antigravity:" + accountKey + ":antigravity-quota-summary-";
+        const int calls = fixture.calls();
+        TrayPopup popup(*fixture.controller);
+        popup.toggleAt({400, 10});
+        QTest::qWait(80);
+        auto *shared = popup.findChild<QWidget *>(prefix + "gemini-weekly");
+        auto *argon = popup.findChild<QWidget *>(prefix + "gemini-argon-wtu-weekly");
+        QVERIFY(shared); QVERIFY(argon); QVERIFY(shared != argon);
+        QCOMPARE(shared->property("quotaRemaining").toInt(), 48);
+        QCOMPARE(argon->property("quotaRemaining").toInt(), 87);
+        QLabel *title = nullptr;
+        for (auto *label : argon->findChildren<QLabel *>())
+            if (label->text() == "Gemini 4 Argon weekly") title = label;
+        QVERIFY(title); QVERIFY(title->isVisible());
+        QVERIFY(title->width() >= title->fontMetrics().horizontalAdvance(title->text()));
+        QVERIFY(shared->findChild<QCheckBox *>("auto-ping")->isVisible());
+        QVERIFY(!argon->findChild<QCheckBox *>("auto-ping")->isVisible());
+        QVERIFY(!argon->findChild<QToolButton *>("ping")->isVisible());
+        TrayMenu menu(*fixture.controller);
+        menu.syncNow();
+        int argonLabels = 0, sharedLabels = 0;
+        for (const auto *action : menu.actions()) {
+            argonLabels += action->text().contains("Gemini 4 Argon weekly");
+            sharedLabels += action->text().contains("Gemini weekly");
+        }
+        QCOMPARE(argonLabels, 1); QCOMPARE(sharedLabels, 1);
+        QCOMPARE(fixture.calls(), calls);
+        const auto preview = qEnvironmentVariable("CODEXBAR_ARGON_PREVIEW");
+        if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
     }
 
     void subscriptionTintsUpdateAccountNamesWithoutChangingQuotaColors() {

@@ -70,10 +70,18 @@ The local and CLI paths both prefer Antigravity's internal `RetrieveUserQuotaSum
 `GetUserStatus`, then `GetCommandModelConfigs`; CodexBar never scrapes the desktop UI or the `agy` TUI.
 
 As of Antigravity 2.x, the Antigravity app and `agy` CLI payloads can be richer than Google OAuth and IDE payloads.
-`RetrieveUserQuotaSummary` exposes the same two groups shown by Antigravity's Model Quota UI:
+`RetrieveUserQuotaSummary` exposes shared groups and, when applicable, separate model pools:
 
-- `Gemini Models`: weekly limit and five-hour limit.
+- `Gemini Models`: shared weekly limit and five-hour limit.
+- `Gemini 4 Argon`: a separate weekly limit when the backend reports `gemini-argon-wtu-weekly`.
 - `Claude and GPT models`: weekly limit and five-hour limit.
+
+The Argon bucket is labeled **Gemini 4 Argon weekly**, keeping its own percentage,
+reset time, and stable bucket ID rather than appearing as a second generic Gemini weekly
+limit. Gemini model-specific group names are preserved; accounts without a separate Argon bucket
+keep the original shared windows. This applies to both the quota-summary API and native
+CLI usage reports, so all frontends receive the same labels. Existing Linux Gemini Auto
+controls remain tied to the shared pool; displaying Argon does not enable a new ping schedule.
 
 Older local payloads may only include raw Claude, GPT-OSS, Gemini tiers, account plan, and session reset timestamps.
 Current Antigravity IDE local endpoints return `GetUserStatus`, `GetAvailableModels`, and `GetCascadeModelConfigData`
