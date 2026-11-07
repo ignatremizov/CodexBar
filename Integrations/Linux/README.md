@@ -678,7 +678,8 @@ selection and pool-wide pause. A `model selection rejected` error is not an
 exhausted-quota result: run `agy models` under the same native sign-in, choose an
 available explicit slug, and save it in Settings. Previously saved selectors are
 not silently migrated or replaced. Model errors identify the configured selector
-without exposing raw provider diagnostics. Changing the selector does not
+without exposing raw provider diagnostics, and a different pool's monitor failure
+cannot overwrite a paused pool's original reason. Changing the selector does not
 unpause or retry an uncertain attempt; re-enable the desired schedule explicitly.
 
 Each operation owns its child processes. It checks the agy version and headless

@@ -306,7 +306,9 @@ void AntigravityWarmup::finish(const QString &status, bool pause) {
     for (const auto &family : families()) {
         if (!m_family.isEmpty() && m_family != family) continue;
         auto &r = m_records[family];
-        if (m_family.isEmpty() && !r.enabled) continue;
+        // The shared monitor is not a retry for paused or mismatched pools.
+        // Retain their original failure/uncertainty reason and consent state.
+        if (m_family.isEmpty() && (!r.enabled || state(family)["paused"].toBool())) continue;
         if (!status.isEmpty()) {
             if (m_operation == Operation::Morning) r.morningStatus = status;
             else if (m_operation == Operation::Followup) r.followupStatus = status;

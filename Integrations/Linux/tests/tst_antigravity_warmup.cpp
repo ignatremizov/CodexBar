@@ -422,6 +422,27 @@ private slots:
         QVERIFY(!f.read("state.json").contains("PRIVATE-SECRET"));
         QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["third-party"]["attempted"].toDouble(), 0.0);
     }
+    void monitorFailureDoesNotOverwritePausedPoolDiagnostics() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true));
+        QVERIFY(f.warmup->setEnabled("third-party", true));
+        QVERIFY(f.warmup->setMorningEnabled("third-party", true));
+        f.control({{"failKind", "ping"}});
+        QVERIFY(f.warmup->ping("third-party"));
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto before = QJsonDocument::fromJson(f.read("state.json"))["families"]["third-party"];
+        QVERIFY(f.warmup->state("third-party")["paused"].toBool());
+        f.control({{"failKind", "quota"}});
+        QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["third-party"], before);
+        QVERIFY(f.warmup->state("gemini")["status"].toString().contains("private quota check failed"));
+        f.warmup->configure(f.root.filePath("fake-agy"), "gemini-fixture", "claude-sonnet-5-5-low");
+        QVERIFY(f.warmup->state("third-party")["paused"].toBool());
+        QVERIFY(f.warmup->state("third-party")["morningEnabled"].toBool());
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["third-party"], before);
+        QCOMPARE(f.pings(), 0);
+    }
     void pingAndVerificationFailuresNameStageAndKeepPause_data() {
         QTest::addColumn<QString>("phase"); QTest::addColumn<int>("exitCode");
         QTest::newRow("ping") << QString("ping") << 1;
