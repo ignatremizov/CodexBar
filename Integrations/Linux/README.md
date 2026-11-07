@@ -660,9 +660,9 @@ migrate only when recomputed using the same current credential and unchanged mod
 this does not change any schedule switch, handled occurrence, or pause. Startup
 failures identify the failing phase and exit code without exposing raw stderr.
 
-The defaults are `gemini-3.8-flash-medium`, `gemini-4-argon-low`, and `claude-sonnet-4-6`. The explicit
-model's native effort preset is retained: Gemini's `-medium` conflicts with a
-`--effort low` override, and Sonnet 4.6 does not support `--effort`. Change models using `antigravityWarmupGeminiModel`,
+The defaults are `gemini-3.8-flash-medium`, `gemini-4-argon-low`, and
+`claude-sonnet-5-5-low`. The explicit model's native effort preset is retained;
+no additional `--effort` override is applied. Change models using `antigravityWarmupGeminiModel`,
 `antigravityWarmupArgonModel`, `antigravityWarmupThirdPartyModel`, and `antigravityWarmupCLI` in the Linux settings
 or the corresponding fields. An unsupported explicit model fails; it is not
 silently replaced. The private `/usage` preflight validates the chosen model
@@ -672,6 +672,14 @@ exactly `ping`, without a requested reply format. Errors identify the failed
 stage and exit code, with a fixed model-selection diagnostic where applicable;
 raw provider errors and stderr are not persisted. Existing uncertain-attempt
 pauses are retained after upgrading and require explicit re-enablement.
+
+The Claude/GPT weekly and five-hour controls share the same third-party model
+selection and pool-wide pause. A `model selection rejected` error is not an
+exhausted-quota result: run `agy models` under the same native sign-in, choose an
+available explicit slug, and save it in Settings. Previously saved selectors are
+not silently migrated or replaced. Model errors identify the configured selector
+without exposing raw provider diagnostics. Changing the selector does not
+unpause or retry an uncertain attempt; re-enable the desired schedule explicitly.
 
 Each operation owns its child processes. It checks the agy version and headless
 flags, runs native `agy -p /usage` only when credential refresh is needed, rereads the

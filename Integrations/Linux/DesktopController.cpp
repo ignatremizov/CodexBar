@@ -224,7 +224,7 @@ void DesktopController::loadSettings(const QString &cliOverride) {
         {"codexAccountOrder", QStringList{}},
         {"codexWarmupCLI", "codex"}, {"codexWarmupModel", CodexWarmup::defaultModel},
         {"antigravityWarmupCLI", qEnvironmentVariable("ANTIGRAVITY_CLI_PATH", "agy")},
-        {"antigravityWarmupGeminiModel", "gemini-3.8-flash-medium"}, {"antigravityWarmupThirdPartyModel", "claude-sonnet-4-6"},
+        {"antigravityWarmupGeminiModel", "gemini-3.8-flash-medium"}, {"antigravityWarmupThirdPartyModel", "claude-sonnet-5-5-low"},
         {"antigravityWarmupArgonModel", "gemini-4-argon-low"}};
     m_configPath = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/codexbar/linux.json";
     QFile file(m_configPath);

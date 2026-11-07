@@ -371,11 +371,11 @@ private slots:
         QTest::addColumn<QString>("family"); QTest::addColumn<QString>("model");
         QTest::newRow("argon-low") << QString("gemini-argon") << QString("gemini-4-argon-low");
         QTest::newRow("gemini-medium") << QString("gemini") << QString("gemini-3.8-flash-medium");
-        QTest::newRow("sonnet-no-effort-flag") << QString("third-party") << QString("claude-sonnet-4-6");
+        QTest::newRow("sonnet-low-preset") << QString("third-party") << QString("claude-sonnet-5-5-low");
     }
     void pinnedModelsUseNativePresetAndMatchReadOnlyPreflight() {
         QFETCH(QString, family); QFETCH(QString, model); AgyFixture f;
-        f.warmup->configure(f.root.filePath("fake-agy"), "gemini-3.8-flash-medium", "claude-sonnet-4-6");
+        f.warmup->configure(f.root.filePath("fake-agy"), "gemini-3.8-flash-medium", "claude-sonnet-5-5-low");
         QVERIFY(f.warmup->ping(family)); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
         QCOMPARE(f.pings(), 1); QCOMPARE(f.calls().size(), 3);
         for (const auto &call : f.calls()) {
@@ -404,6 +404,23 @@ private slots:
         QVERIFY(status.contains("no ping sent")); QVERIFY(status.contains(QString("exit %1").arg(exitCode)));
         QVERIFY(!status.contains("PRIVATE-SECRET")); QVERIFY(!status.contains("token="));
         QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"]["attempted"].toDouble(), 0.0);
+    }
+    void retiredThirdPartyModelNamesSelectorWithoutFallbackOrInference() {
+        AgyFixture f;
+        f.warmup->configure(f.root.filePath("fake-agy"), "gemini-fixture", "claude-sonnet-4-6");
+        f.control({{"modelError", "invalid model selection (claude-sonnet-4-6): PRIVATE-SECRET"}});
+        QVERIFY(f.warmup->ping("third-party"));
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 0);
+        QCOMPARE(f.calls().size(), 1);
+        const auto state = f.warmup->state("third-party");
+        const auto status = state["status"].toString();
+        QCOMPARE(state["model"].toString(), QString("claude-sonnet-4-6"));
+        QVERIFY(status.contains("claude-sonnet-4-6"));
+        QVERIFY(status.contains("agy models"));
+        QVERIFY(status.contains("no ping sent"));
+        QVERIFY(!f.read("state.json").contains("PRIVATE-SECRET"));
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["third-party"]["attempted"].toDouble(), 0.0);
     }
     void pingAndVerificationFailuresNameStageAndKeepPause_data() {
         QTest::addColumn<QString>("phase"); QTest::addColumn<int>("exitCode");

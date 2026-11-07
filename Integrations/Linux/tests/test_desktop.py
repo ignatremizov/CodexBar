@@ -190,6 +190,9 @@ log({'event':'eof'})
     def test_antigravity_warmup_settings_do_not_enable_or_query_accounts(self):
         self.wait_for(lambda value: not value['busy'])
         before = (self.root / 'calls.jsonl').read_text()
+        self.assertTrue(self.client('--configure', '{}')['ok'])
+        defaults = json.loads((self.root / 'config/codexbar/linux.json').read_text())
+        self.assertEqual(defaults['antigravityWarmupThirdPartyModel'], 'claude-sonnet-5-5-low')
         self.assertTrue(self.client('--configure', json.dumps({
             'antigravityWarmupCLI': str(self.root / 'agy-not-running'),
             'antigravityWarmupGeminiModel': 'gemini-fixture',

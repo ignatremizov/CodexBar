@@ -188,8 +188,11 @@ void AntigravityWarmup::completed(bool failed) {
             m_ioFailure ? QString("timeout or output limit") : QString("exit %1").arg(m_child.exitCode());
         // Classify only known errors into fixed text. Backend diagnostics may
         // contain tokens, paths, or account details and must not be persisted.
-        if (report["error"].toString().startsWith("invalid model selection ("))
-            reason += "; model selection rejected; check the model in Settings";
+        if (report["error"].toString().startsWith("invalid model selection (")) {
+            const auto model = m_models.value(m_family);
+            reason += "; model selection rejected" + (model.isEmpty() ? QString() : " (" + model + ")") +
+                "; run agy models and update the model in Settings";
+        }
         const auto next = sent ? QString("quota may have been used. No automatic retry") :
             m_operation == Operation::Monitor || m_operation == Operation::Automatic ?
                 QString("no ping sent. Read-only retry on next monitor") : QString("no ping sent");
@@ -291,9 +294,9 @@ void AntigravityWarmup::completed(bool failed) {
     r.status = "Sending one agy ping…";
     m_phase = Phase::Ping; // Persist the paid attempt before spawning it.
     if (!save()) { finish("Cannot persist attempt; nothing sent", true); return; }
-    // The selected slug is authoritative. Gemini's -medium suffix already
-    // fixes its effort, and Sonnet 4.6 rejects --effort altogether. Do not
-    // combine a pinned model with a blanket effort override.
+    // The selected slug is authoritative, including its effort preset. Do not
+    // combine a pinned model with a blanket effort override or silently fall back
+    // to another model when the provider no longer offers the chosen slug.
     run(Phase::Ping, {"-p", "ping", "--model", m_models[m_family],
         "--sandbox", "--disable-slash-commands", "--output-format", "json", "--print-timeout", "60s"}, true);
 }
