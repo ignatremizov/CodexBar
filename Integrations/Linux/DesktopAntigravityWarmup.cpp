@@ -4,7 +4,6 @@ QVariantList DesktopController::antigravityWarmupPools() const {
     QVariantList pools;
     for (const auto &family : AntigravityWarmup::families()) {
         auto state = antigravityWarmupState(family);
-        state["label"] = family == "gemini" ? "Gemini" : "Claude/GPT";
         pools.append(state);
     }
     return pools;

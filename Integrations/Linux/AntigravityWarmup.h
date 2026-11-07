@@ -15,7 +15,7 @@
 #include <functional>
 #include <memory>
 
-// agy has independent Gemini and Claude/GPT pools. A scheduled warm-up is one
+// agy has independent shared Gemini, Argon, and Claude/GPT pools. A scheduled warm-up is one
 // quota-consuming operation; read-only monitoring and ordinary quota UI stay separate.
 class AntigravityWarmup final : public QObject {
     Q_OBJECT
@@ -25,7 +25,8 @@ public:
     using CredentialReader = std::function<AntigravityCredentialResult(const QString &)>;
     AntigravityWarmup(QString home, QString statePath, QObject *parent = nullptr, Clock clock = {}, TimeZoneSource zone = {}, CredentialReader reader = {});
     ~AntigravityWarmup() override;
-    void configure(const QString &cli, const QString &geminiModel, const QString &thirdPartyModel);
+    void configure(const QString &cli, const QString &geminiModel, const QString &thirdPartyModel,
+                   const QString &argonModel = QStringLiteral("gemini-4-argon-low"));
     bool setEnabled(const QString &family, bool enabled);
     bool setMorningEnabled(const QString &family, bool enabled, const QString &time = {});
     bool setFollowupEnabled(const QString &family, bool enabled);
@@ -35,6 +36,9 @@ public:
     bool busy() const;
     QVariantMap state(const QString &family) const;
     static QStringList families();
+    static QString familyLabel(const QString &family);
+    static bool supportsMorning(const QString &family);
+    static bool modelMatchesFamily(const QString &family, const QString &model);
     static QString familyForWindow(const QString &key);
     static bool isMorningWindow(const QString &key);
 

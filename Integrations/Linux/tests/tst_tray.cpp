@@ -100,7 +100,7 @@ if provider=='antigravity':
                                   ('3p-5h','Claude/GPT 5-hour',99,300),('3p-weekly','Claude/GPT weekly',83,10080)]]
     if state.get('argon'):
         usage['extraRateWindows'].insert(2, {'id':'antigravity-quota-summary-gemini-argon-wtu-weekly',
-            'title':'Gemini 4 Argon weekly','window':{'usedPercent':13,'windowMinutes':10080,
+            'title':'Gemini 4 Argon weekly','window':{'usedPercent':100-state.get('argonRemaining',87),'windowMinutes':10080,
             'resetsAt':(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=6)).isoformat()}})
 if provider=='fireworks':
     usage={'providerCost':{'used':23.45,'limit':0,'currencyCode':'USD','period':'Last 30 days'}}
@@ -504,7 +504,7 @@ private slots:
         popup.hide();
     }
 
-    void argonWeeklyCardIsSeparateAndDoesNotInheritSharedPoolPingControls() {
+    void argonWeeklyCardHasIndependentWeeklyPingControls() {
         TrayFixture fixture;
         QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
         fixture.write("control.json", R"({"argon":true})");
@@ -527,10 +527,14 @@ private slots:
         for (auto *label : argon->findChildren<QLabel *>())
             if (label->text() == "Gemini 4 Argon weekly") title = label;
         QVERIFY(title); QVERIFY(title->isVisible());
-        QVERIFY(title->width() >= title->fontMetrics().horizontalAdvance(title->text()));
+        QVERIFY(title->height() >= title->fontMetrics().boundingRect(
+            QRect(0, 0, title->width(), 10000), Qt::TextWordWrap, title->text()).height());
         QVERIFY(shared->findChild<QCheckBox *>("auto-ping")->isVisible());
-        QVERIFY(!argon->findChild<QCheckBox *>("auto-ping")->isVisible());
-        QVERIFY(!argon->findChild<QToolButton *>("ping")->isVisible());
+        QVERIFY(argon->findChild<QCheckBox *>("auto-ping")->isVisible());
+        QVERIFY(!argon->findChild<QCheckBox *>("auto-ping")->isChecked());
+        QVERIFY(argon->findChild<QToolButton *>("ping")->isVisible());
+        QVERIFY(argon->findChild<QToolButton *>("ping")->toolTip().contains("gemini-4-argon-low"));
+        QVERIFY(!argon->findChild<QCheckBox *>("followup-ping")->isVisible());
         TrayMenu menu(*fixture.controller);
         menu.syncNow();
         int argonLabels = 0, sharedLabels = 0;
@@ -540,6 +544,13 @@ private slots:
         }
         QCOMPARE(argonLabels, 1); QCOMPARE(sharedLabels, 1);
         QCOMPARE(fixture.calls(), calls);
+        fixture.write("control.json", R"({"argon":true,"argonRemaining":100})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        popup.syncNow(); QTest::qWait(60);
+        QCOMPARE(argon->property("quotaRemaining").toInt(), 100);
+        QVERIFY(title->height() >= title->fontMetrics().boundingRect(
+            QRect(0, 0, title->width(), 10000), Qt::TextWordWrap, title->text()).height());
         const auto preview = qEnvironmentVariable("CODEXBAR_ARGON_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
     }
@@ -701,6 +712,9 @@ private slots:
     void antigravityWeeklyDailyAndFollowupControlsUseOwnProfileAndNotesFit() {
         TrayFixture fixture;
         QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        fixture.write("control.json", R"({"argon":true})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
         QDir().mkpath(fixture.root.filePath(".gemini/antigravity-cli"));
         fixture.write(".gemini/antigravity-cli/antigravity-oauth-token", QJsonDocument(QJsonObject{
             {"auth_method", "fixture"}, {"token", QJsonObject{{"access_token", "fixture-access"},
@@ -720,6 +734,8 @@ groups=[{'name':family,'buckets':[{'id':prefix+'-weekly','remaining_fraction':.4
  'reset_time':(now+datetime.timedelta(days=3)).isoformat()},
  {'id':prefix+'-5h','remaining_fraction':.8,'reset_time':(now+datetime.timedelta(hours=3)).isoformat()}]}
  for family,prefix in [('Gemini','gemini'),('Claude/GPT','3p')]]
+groups.append({'name':'Gemini 4 Argon','buckets':[{'id':'gemini-argon-wtu-weekly','remaining_fraction':.87,
+ 'reset_time':(now+datetime.timedelta(days=6)).isoformat()}]})
 print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','data':{'groups':groups}}}))
 )PY");
         QFile::setPermissions(fixture.root.filePath("fake-agy"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
@@ -729,8 +745,10 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
         for (const auto &family : AntigravityWarmup::families()) {
             QVERIFY(fixture.controller->setAntigravityAutoPing(family, true));
             QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
-            QVERIFY(fixture.controller->setAntigravityMorningPing(family, true, "06:30"));
-            QVERIFY(fixture.controller->setAntigravityFollowupPing(family, true));
+            if (AntigravityWarmup::supportsMorning(family)) {
+                QVERIFY(fixture.controller->setAntigravityMorningPing(family, true, "06:30"));
+                QVERIFY(fixture.controller->setAntigravityFollowupPing(family, true));
+            }
         }
         QCOMPARE(fixture.controller->settings().value("codexAuthFile"), selected);
         QCOMPARE(fixture.calls(), quotaCalls);
@@ -740,6 +758,8 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
         popup.syncNow(); QTest::qWait(100);
         int weekly = 0, session = 0;
         QCheckBox *geminiAuto = nullptr;
+        QCheckBox *argonAuto = nullptr;
+        QToolButton *argonPing = nullptr;
         QCheckBox *geminiMorning = nullptr;
         QCheckBox *geminiFollowup = nullptr;
         for (auto *tile : popup.findChildren<QWidget *>()) {
@@ -753,6 +773,7 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
                 QVERIFY(!followup->isVisible());
                 ++weekly;
                 if (name.endsWith("-gemini-weekly")) geminiAuto = check;
+                if (name.endsWith("-gemini-argon-wtu-weekly")) { argonAuto = check; argonPing = ping; }
                 QVERIFY(check->isVisible()); QVERIFY(check->isChecked()); QVERIFY(ping->isVisible());
                 QVERIFY(check->toolTip().contains("agy CLI account"));
                 auto *note = tile->findChild<QLabel *>("quota-note"); QVERIFY(note);
@@ -776,7 +797,35 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
                 QVERIFY(followup->geometry().bottom() < tile->height());
             }
         }
-        QCOMPARE(weekly, 2); QCOMPARE(session, 2);
+        QCOMPARE(weekly, 3); QCOMPARE(session, 2);
+        QVERIFY(argonAuto); QVERIFY(argonPing);
+        QVERIFY(!fixture.controller->antigravityWarmupState("gemini-argon")["morningEnabled"].toBool());
+        argonAuto->click();
+        QVERIFY(!fixture.controller->antigravityWarmupState("gemini-argon")["enabled"].toBool());
+        QVERIFY(fixture.controller->antigravityWarmupState("gemini")["enabled"].toBool());
+        const auto beforeArgonConsent = fixture.controller->antigravityWarmupState("gemini");
+        bool argonConsent = false;
+        QTimer::singleShot(0, [&argonConsent] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                argonConsent = dialog->text().contains("Gemini 4 Argon");
+                dialog->button(QMessageBox::Yes)->click();
+            }
+        });
+        argonAuto->click(); QVERIFY(argonConsent);
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        QVERIFY(fixture.controller->antigravityWarmupState("gemini-argon")["enabled"].toBool());
+        QCOMPARE(fixture.controller->antigravityWarmupState("gemini")["morningEnabled"], beforeArgonConsent["morningEnabled"]);
+        bool argonManualConsent = false;
+        const auto beforeManual = fixture.root.filePath("agy-calls");
+        const auto priorSize = QFileInfo(beforeManual).size();
+        QTimer::singleShot(0, [&argonManualConsent] {
+            if (auto *dialog = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                argonManualConsent = dialog->text().contains("gemini-4-argon-low");
+                dialog->button(QMessageBox::Cancel)->click();
+            }
+        });
+        popup.syncNow(); argonPing->click(); QVERIFY(argonManualConsent);
+        QCOMPARE(QFileInfo(beforeManual).size(), priorSize);
         const auto preview = qEnvironmentVariable("CODEXBAR_AGY_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
         QVERIFY(geminiFollowup); geminiFollowup->click();
@@ -809,6 +858,44 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
         QVERIFY(!geminiFollowup->isChecked()); // Re-enabling morning does not silently re-enable extra inference.
         QCOMPARE(fixture.calls(), callsBefore);
         popup.hide();
+    }
+
+    void argonSettingsShowOnlyWeeklyControlsAndSaveItsOwnModel() {
+        TrayFixture fixture; QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        const auto previous = fixture.controller->settings();
+        const auto calls = fixture.calls();
+        QQmlApplicationEngine engine;
+        engine.rootContext()->setContextProperty("desktop", fixture.controller.get());
+        engine.load(QUrl("qrc:/qml/SettingsWindow.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *preferences = engine.rootObjects().first();
+        preferences->setProperty("section", 1); preferences->setProperty("visible", true);
+        QTest::qWait(50);
+        const auto findControl = [&](const QString &name) -> QQuickItem * {
+            QList<QQuickItem *> pending{qobject_cast<QQuickWindow *>(preferences)->contentItem()};
+            while (!pending.isEmpty()) {
+                auto *item = pending.takeLast();
+                if (item->objectName() == name) return item;
+                pending.append(item->childItems());
+            }
+            return nullptr;
+        };
+        auto *pool = findControl("agyWarmupPool:gemini-argon");
+        auto *morning = findControl("agyMorning:gemini-argon");
+        auto *followup = findControl("agyFollowup:gemini-argon");
+        auto *model = findControl("agyArgonModel");
+        QVERIFY(pool && morning && followup && model);
+        QVERIFY(pool->isVisible()); QVERIFY(!morning->isVisible()); QVERIFY(!followup->isVisible());
+        QVERIFY(findControl("agyMorning:gemini")->isVisible());
+        QCOMPARE(model->property("text").toString(), QString("gemini-4-argon-low"));
+        model->setProperty("text", "gemini-4-argon-medium");
+        auto *save = findControl("saveSettings"); QVERIFY(save);
+        QVERIFY(QMetaObject::invokeMethod(save, "clicked"));
+        QCOMPARE(fixture.controller->settings().value("antigravityWarmupArgonModel").toString(), QString("gemini-4-argon-medium"));
+        QCOMPARE(fixture.controller->settings().value("antigravityWarmupGeminiModel"), previous.value("antigravityWarmupGeminiModel"));
+        QCOMPARE(fixture.controller->settings().value("antigravityWarmupThirdPartyModel"), previous.value("antigravityWarmupThirdPartyModel"));
+        QVERIFY(!fixture.controller->antigravityWarmupState("gemini-argon")["enabled"].toBool());
+        QCOMPARE(fixture.calls(), calls);
     }
 
     void unboundedSpendHasANumericCardWithoutAFakeQuotaBar() {

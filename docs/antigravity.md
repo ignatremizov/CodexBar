@@ -9,8 +9,9 @@ read_when:
 
 # Antigravity provider
 
-The Linux desktop integration has separate opt-in weekly warm-ups and daily
-five-hour warm-ups for the Gemini and Claude/GPT pools. Daily schedules default to
+The Linux desktop integration has separate opt-in weekly warm-ups for shared
+Gemini, Gemini 4 Argon, and Claude/GPT, with daily five-hour warm-ups for shared
+Gemini and Claude/GPT only. Daily schedules default to
 06:30 local, targeting a reset around 11:30, and skip an already-running session.
 An optional follow-up sends once after a confirmed morning reset plus one minute
 (normally about 11:31). It does not schedule a third ping. These controls are
@@ -80,8 +81,10 @@ The Argon bucket is labeled **Gemini 4 Argon weekly**, keeping its own percentag
 reset time, and stable bucket ID rather than appearing as a second generic Gemini weekly
 limit. Gemini model-specific group names are preserved; accounts without a separate Argon bucket
 keep the original shared windows. This applies to both the quota-summary API and native
-CLI usage reports, so all frontends receive the same labels. Existing Linux Gemini Auto
-controls remain tied to the shared pool; displaying Argon does not enable a new ping schedule.
+CLI usage reports, so all frontends receive the same labels. Linux Argon has its own **Ping now** and **Auto** controls, defaulting to
+`gemini-4-argon-low`. Its preflight requires the separate Argon bucket and never
+substitutes the shared Gemini quota. Existing shared-pool schedules are unchanged;
+Argon Auto is off until explicitly enabled. No Argon daily/five-hour schedule is inferred.
 
 Older local payloads may only include raw Claude, GPT-OSS, Gemini tiers, account plan, and session reset timestamps.
 Current Antigravity IDE local endpoints return `GetUserStatus`, `GetAvailableModels`, and `GetCascadeModelConfigData`

@@ -64,6 +64,7 @@ AntigravityWarmup::~AntigravityWarmup() {
 
 bool AntigravityWarmup::start(Operation operation, const QString &family) {
     if (busy() || m_blocked || (operation != Operation::Monitor && !families().contains(family))) return false;
+    if ((operation == Operation::Morning || operation == Operation::Followup) && !supportsMorning(family)) return false;
     refreshCredentials(true);
     const auto current = binding();
     if (current.isEmpty()) return false;
@@ -71,9 +72,7 @@ bool AntigravityWarmup::start(Operation operation, const QString &family) {
         state(family)["paused"].toBool()) return false;
     if (operation != Operation::Monitor) {
         const auto model = m_models.value(family);
-        const bool correctFamily = family == "gemini" ? model.startsWith("gemini-") :
-            model.startsWith("claude-") || model.startsWith("gpt-");
-        if (!correctFamily || !QRegularExpression("^[a-z0-9_.-]{1,100}$").match(model).hasMatch()) {
+        if (!modelMatchesFamily(family, model)) {
             m_records[family].status = "Choose an explicit model from this quota family in Settings";
             emit changed(); return false;
         }
@@ -236,7 +235,8 @@ void AntigravityWarmup::completed(bool failed) {
     QMap<QString, Quota> quotas;
     if (!decodeQuota(report, quotas) || (!m_family.isEmpty() && !quotas.contains(m_family))) {
         finish(m_phase == Phase::Verify ? "Ping sent; quota unavailable. Check manually" :
-            "Known weekly and five-hour quotas required; nothing sent", m_phase == Phase::Verify); return;
+            m_family == "gemini-argon" ? "Known separate Argon weekly quota required; nothing sent" :
+                "Known weekly and five-hour quotas required; nothing sent", m_phase == Phase::Verify); return;
     }
     m_nextMonitor = 0;
     if (m_operation == Operation::Monitor) {
@@ -270,7 +270,7 @@ void AntigravityWarmup::completed(bool failed) {
     }
     // A read reporting exhausted quota is never permission to use paid credits,
     // even when its countdown has just expired. Wait for actual available quota.
-    if (q.weekly.remaining <= 0 || q.session.remaining <= 0) {
+    if (q.weekly.remaining <= 0 || (supportsMorning(m_family) && q.session.remaining <= 0)) {
         finish("Quota still exhausted; no ping sent. Waiting for available quota", false); return;
     }
     if (m_operation == Operation::Morning && !allowMorningPing(q)) return;

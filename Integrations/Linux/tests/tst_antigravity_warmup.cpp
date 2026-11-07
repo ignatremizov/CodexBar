@@ -70,29 +70,31 @@ if kind=='quota' and c.get('failVerify') and any(root.glob('pinged-*')):
  print(json.dumps({'status':'ERROR','error':'PRIVATE-VERIFY-MARKER'}));sys.exit(c.get('errorExit',1))
 now=int((root/'clock').read_text())
 if kind=='ping':
- model=args[args.index('--model')+1];family='gemini' if model.startswith('gemini-') else 'third-party'
+ model=args[args.index('--model')+1];family='gemini-argon' if model.startswith('gemini-4-argon') else 'gemini' if model.startswith('gemini-') else 'third-party'
  (root/('pinged-'+family)).write_text(str(now))
  with (root/'pings').open('a') as f:f.write(model+'\n')
  if c.get('hangPing'): time.sleep(10)
  print(json.dumps({'status':c.get('pingStatus','SUCCESS'),'response':'Ready.', 'num_turns':c.get('turns',1),'usage':{'total_tokens':2}}))
  sys.exit(0)
 groups=[]
-for family,prefix in [('gemini','gemini'),('third-party','3p')]:
- if c.get('missingFamily')==family: continue
+for family,prefix in [('gemini','gemini'),('gemini-argon','gemini-argon-wtu'),('third-party','3p')]:
+ if c.get('missingFamily')==family or (c.get('onlyFamily') and c['onlyFamily']!=family): continue
+ if c.get('missingOnVerify')==family and (root/('pinged-'+family)).exists(): continue
+ pool=dict(c);pool.update(c.get('pools',{}).get(family,{}))
  ping_file=root/('pinged-'+family)
  ping_at=int(ping_file.read_text()) if ping_file.exists() else 0
  pinged=ping_at>0 and now-ping_at<604800
  session_pinged=ping_at>0 and now-ping_at<18000
- reset=ping_at+604800 if pinged and not c.get('unchangedReset') else int((root/'reset').read_text())
- left=c.get('weeklyOverride',.999 if pinged else c.get('weekly',.4))
- session_reset=ping_at+18000 if session_pinged and not c.get('unchangedSessionReset') else c.get('sessionReset',now+c.get('sessionSeconds',3600))
- session_left=.999 if session_pinged else c.get('session',.8)
- buckets=[{'id':prefix+'-weekly','remaining_fraction':left,'reset_time':datetime.datetime.fromtimestamp(reset,datetime.timezone.utc).isoformat()},
- {'id':prefix+'-5h','remaining_fraction':session_left,'reset_time':datetime.datetime.fromtimestamp(session_reset,datetime.timezone.utc).isoformat()}]
- if c.get('disabled'): buckets[0]['disabled']=True
- if c.get('badDate'): buckets[0]['reset_time']='not-a-date'
- if c.get('missingSession'): buckets.pop()
- if c.get('duplicate'): buckets.append(dict(buckets[0]))
+ reset=ping_at+604800 if pinged and not pool.get('unchangedReset') else pool.get('reset',int((root/'reset').read_text()))
+ left=pool.get('weeklyOverride',.999 if pinged else pool.get('weekly',.4))
+ session_reset=ping_at+18000 if session_pinged and not pool.get('unchangedSessionReset') else pool.get('sessionReset',now+pool.get('sessionSeconds',3600))
+ session_left=.999 if session_pinged else pool.get('session',.8)
+ buckets=[{'id':prefix+'-weekly','remaining_fraction':left,'reset_time':datetime.datetime.fromtimestamp(reset,datetime.timezone.utc).isoformat()}]
+ if family!='gemini-argon' and not pool.get('missingSession'):
+  buckets.append({'id':prefix+'-5h','remaining_fraction':session_left,'reset_time':datetime.datetime.fromtimestamp(session_reset,datetime.timezone.utc).isoformat()})
+ if pool.get('disabled'): buckets[0]['disabled']=True
+ if pool.get('badDate'): buckets[0]['reset_time']='not-a-date'
+ if pool.get('duplicate'): buckets.append(dict(buckets[0]))
  groups.append({'name':family,'buckets':buckets})
 report={'status':'SUCCESS','num_turns':0,'command':{'name':'usage','data':{'groups':groups}}}
 if c.get('malformed') and kind=='quota': print('{bad');sys.exit(0)
@@ -142,6 +144,129 @@ print(json.dumps(report))
 class AntigravityWarmupTests : public QObject {
     Q_OBJECT
 private slots:
+
+    void argonUsesOnlyItsWeeklyPoolAndNeverEnablesDailyPings() {
+        AgyFixture f;
+        f.control({{"onlyFamily", "gemini-argon"}, {"session", 0.0}});
+        QCOMPARE(AntigravityWarmup::familyForWindow("antigravity-quota-summary-gemini-argon-wtu-weekly"), QString("gemini-argon"));
+        QVERIFY(!f.warmup->setMorningEnabled("gemini-argon", true));
+        QVERIFY(!f.warmup->setFollowupEnabled("gemini-argon", true));
+        QVERIFY(!f.warmup->state("gemini-argon")["supportsMorning"].toBool());
+        QVERIFY(f.warmup->ping("gemini-argon"));
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1); QCOMPARE(f.read("pings"), QByteArray("gemini-4-argon-low\n"));
+        QVERIFY(!f.warmup->state("gemini-argon")["paused"].toBool());
+        QVERIFY(!f.warmup->state("gemini")["enabled"].toBool());
+        for (const auto &call : f.calls()) {
+            const auto args = call["args"].toVariant().toStringList();
+            QCOMPARE(args.value(args.indexOf("--model") + 1), QString("gemini-4-argon-low"));
+            QVERIFY(call["private"].toBool());
+            QVERIFY(!call["settings"].toObject()["useG1Credits"].toBool());
+            QVERIFY(!call["credentialFields"].toArray().contains("refresh_token"));
+            QVERIFY(!QFileInfo::exists(call["home"].toString()));
+        }
+    }
+
+    void argonUnknownOrExhaustedQuotaNeverFallsBackToGemini_data() {
+        QTest::addColumn<QJsonObject>("control");
+        QTest::newRow("missing-pool") << QJsonObject{{"missingFamily", "gemini-argon"}};
+        for (const auto &entry : QList<QPair<QString, QJsonObject>>{
+                {"exhausted", {{"weekly", 0.0}}}, {"unknown", {{"weekly", QJsonValue::Null}}},
+                {"disabled", {{"disabled", true}}}, {"duplicate", {{"duplicate", true}}},
+                {"invalid-reset", {{"badDate", true}}}, {"invalid-fraction", {{"weekly", 1.5}}}})
+            QTest::newRow(qPrintable(entry.first)) << QJsonObject{{"pools", QJsonObject{{"gemini-argon", entry.second}}}};
+    }
+    void argonUnknownOrExhaustedQuotaNeverFallsBackToGemini() {
+        QFETCH(QJsonObject, control); AgyFixture f; f.control(control);
+        QVERIFY(f.warmup->ping("gemini-argon")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 0);
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini-argon"]["attempted"].toDouble(), 0.0);
+    }
+
+    void argonScheduleSurvivesRestartAndIgnoresSharedResets() {
+        AgyFixture f;
+        const auto argonReset = f.now + 1000;
+        f.control({{"pools", QJsonObject{{"gemini-argon", QJsonObject{{"reset", double(argonReset)}}}}}});
+        QVERIFY(f.warmup->setEnabled("gemini-argon", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto target = f.warmup->state("gemini-argon")["resetAt"].toString();
+        QCOMPARE(QDateTime::fromString(target, Qt::ISODate).toSecsSinceEpoch(), argonReset + 60);
+        f.advance(161);
+        f.control({{"pools", QJsonObject{
+            {"gemini", QJsonObject{{"weekly", 1.0}, {"reset", double(f.now + 604800)}}},
+            {"gemini-argon", QJsonObject{{"reset", double(argonReset)}}}}}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        f.warmup->checkDue(); QVERIFY(!f.warmup->busy()); QCOMPARE(f.pings(), 0);
+        QCOMPARE(f.warmup->state("gemini-argon")["resetAt"].toString(), target);
+        f.advance(900); f.control({{"onlyFamily", "gemini-argon"}, {"weekly", 1.0}}); f.recreate();
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1); QCOMPARE(f.read("pings"), QByteArray("gemini-4-argon-low\n"));
+        f.recreate(); f.warmup->checkDue(); QVERIFY(!f.warmup->busy()); QCOMPARE(f.pings(), 1);
+    }
+
+    void argonEarlyResetPingsButAlreadyActiveWindowIsSkipped_data() {
+        QTest::addColumn<double>("remaining"); QTest::addColumn<int>("expectedPings");
+        QTest::newRow("unused-early-reset") << 1.0 << 1;
+        QTest::newRow("ordinary-usage-already-started") << 0.9 << 0;
+    }
+    void argonEarlyResetPingsButAlreadyActiveWindowIsSkipped() {
+        QFETCH(double, remaining); QFETCH(int, expectedPings); AgyFixture f;
+        f.write("reset", QByteArray::number(f.now + 3 * 86400));
+        QVERIFY(f.warmup->setEnabled("gemini-argon", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        f.write("reset", QByteArray::number(f.now + 604800)); f.control({{"weekly", 1.0}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini-argon")["pending"].toBool());
+        f.control({{"weekly", remaining}}); f.warmup->checkDue();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); QCOMPARE(f.pings(), expectedPings);
+        QVERIFY(!f.warmup->state("gemini-argon")["pending"].toBool());
+    }
+
+    void argonFailurePausesOnlyArgonAndDoesNotReplay() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true));
+        QVERIFY(f.warmup->setEnabled("third-party", true));
+        QVERIFY(f.warmup->setEnabled("gemini-argon", true));
+        f.control({{"missingOnVerify", "gemini-argon"}});
+        QVERIFY(f.warmup->ping("gemini-argon")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1); QVERIFY(f.warmup->state("gemini-argon")["paused"].toBool());
+        QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        QVERIFY(!f.warmup->state("third-party")["paused"].toBool());
+        f.recreate(); f.warmup->checkDue(); QVERIFY(!f.warmup->busy()); QCOMPARE(f.pings(), 1);
+    }
+
+    void existingSchedulesMigrateWithoutArgonOptIn() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true));
+        QVERIFY(f.warmup->setMorningEnabled("gemini", true, "07:15"));
+        QVERIFY(f.warmup->setFollowupEnabled("gemini", true));
+        QVERIFY(f.warmup->setEnabled("third-party", true));
+        const auto before = QJsonDocument::fromJson(f.read("state.json")).object();
+        QCOMPARE(before["families"].toObject().size(), 2);
+        f.recreate(); QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        QVERIFY(!f.warmup->state("gemini-argon")["enabled"].toBool());
+        QVERIFY(!f.warmup->state("gemini-argon")["morningEnabled"].toBool());
+        QVERIFY(f.warmup->setEnabled("gemini-argon", true));
+        const auto after = QJsonDocument::fromJson(f.read("state.json")).object();
+        for (const auto &family : {"gemini", "third-party"})
+            QCOMPARE(before["families"].toObject()[family], after["families"].toObject()[family]);
+        f.recreate(); QVERIFY(f.warmup->state("gemini-argon")["enabled"].toBool());
+        QVERIFY(!f.warmup->state("gemini-argon")["paused"].toBool());
+        f.warmup->configure(f.root.filePath("fake-agy"), "gemini-fixture", "claude-fixture", "gemini-4-argon-medium");
+        QVERIFY(f.warmup->state("gemini-argon")["paused"].toBool());
+        QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        QVERIFY(f.read("calls").isEmpty());
+    }
+
+    void argonAndSharedModelSelectionsCannotCrossPools() {
+        AgyFixture f;
+        f.warmup->configure(f.root.filePath("fake-agy"), "gemini-4-argon-low", "claude-fixture", "gemini-fixture");
+        QVERIFY(!f.warmup->ping("gemini")); QVERIFY(!f.warmup->ping("gemini-argon"));
+        QVERIFY(f.read("calls").isEmpty());
+        QVERIFY(AntigravityWarmup::modelMatchesFamily("gemini-argon", "gemini-4-argon-low"));
+        QVERIFY(!AntigravityWarmup::modelMatchesFamily("gemini-argon", "gemini-4-argon-low;other"));
+    }
+
     void disabledDefaultsNeverInvokeAgy() {
         AgyFixture f;
         QVERIFY(!f.warmup->monitor()); f.warmup->checkDue();
@@ -244,6 +369,7 @@ private slots:
     }
     void pinnedModelsUseNativePresetAndMatchReadOnlyPreflight_data() {
         QTest::addColumn<QString>("family"); QTest::addColumn<QString>("model");
+        QTest::newRow("argon-low") << QString("gemini-argon") << QString("gemini-4-argon-low");
         QTest::newRow("gemini-medium") << QString("gemini") << QString("gemini-3.8-flash-medium");
         QTest::newRow("sonnet-no-effort-flag") << QString("third-party") << QString("claude-sonnet-4-6");
     }
@@ -317,14 +443,13 @@ private slots:
         f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); QCOMPARE(f.pings(), 1);
         f.recreate(); f.warmup->checkDue(); QCOMPARE(f.pings(), 1); QVERIFY(!f.warmup->busy());
     }
-    void twoPoolsNeedSeparateModelPings() {
+    void threePoolsNeedSeparateModelPings() {
         AgyFixture f;
         for (const auto &family : AntigravityWarmup::families()) QVERIFY(f.warmup->setEnabled(family, true));
         QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
         f.advance(161); f.control({{"weekly", 1.0}});
-        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
-        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
-        QCOMPARE(f.pings(), 2); QCOMPARE(f.read("pings"), QByteArray("gemini-fixture\nclaude-fixture\n"));
+        for (int i = 0; i < 3; ++i) { f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); }
+        QCOMPARE(f.pings(), 3); QCOMPARE(f.read("pings"), QByteArray("gemini-fixture\ngemini-4-argon-low\nclaude-fixture\n"));
     }
     void exhaustedOrUnknownQuotaNeverStartsAModel_data() {
         QTest::addColumn<QJsonObject>("control");
@@ -444,7 +569,8 @@ private slots:
     void morningPoolsAndWeeklySwitchesAreIndependent() {
         AgyFixture f; f.localTime(QDate(2026, 9, 25), QTime(6, 30));
         f.control({{"session", 1.0}, {"sessionSeconds", 18000}});
-        for (const auto &family : AntigravityWarmup::families()) QVERIFY(f.warmup->setMorningEnabled(family, true));
+        for (const auto &family : AntigravityWarmup::families())
+            if (AntigravityWarmup::supportsMorning(family)) QVERIFY(f.warmup->setMorningEnabled(family, true));
         QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->setEnabled("gemini", false));
         QVERIFY(f.warmup->state("gemini")["morningEnabled"].toBool());
         for (int n = 0; n < 2; ++n) { f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); }

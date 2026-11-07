@@ -32,7 +32,7 @@ QDateTime AntigravityWarmup::nextMorning(const Record &record) const {
 }
 
 bool AntigravityWarmup::setMorningEnabled(const QString &family, bool enabled, const QString &time) {
-    if (busy() || m_blocked || !families().contains(family)) return false;
+    if (busy() || m_blocked || !supportsMorning(family)) return false;
     refreshCredentials(true);
     const auto current = binding();
     if (enabled && current.isEmpty()) return false;
@@ -52,6 +52,7 @@ bool AntigravityWarmup::setMorningEnabled(const QString &family, bool enabled, c
 }
 
 bool AntigravityWarmup::checkMorningDue(const QString &family) {
+    if (!supportsMorning(family)) return false;
     auto &r = m_records[family];
     if (!r.morningEnabled || state(family)["paused"].toBool()) return false;
     const auto localNow = QDateTime::fromSecsSinceEpoch(m_now(), m_zone());

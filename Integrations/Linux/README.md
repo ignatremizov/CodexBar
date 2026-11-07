@@ -569,11 +569,23 @@ Preferences and their backups can be retained for a later reinstall.
 
 ## Antigravity weekly auto-pings
 
-The **Gemini weekly** and **Claude/GPT weekly** popup cards have independent **Auto**
+The **Gemini weekly**, **Gemini 4 Argon weekly**, and **Claude/GPT weekly** popup cards have independent **Auto**
 and **Ping now** controls. The same controls and model selectors are in **Settings →
-Providers → Antigravity warm-up**. Auto is off by default; enabling either pool
+Providers → Antigravity warm-up**. Auto is off by default; enabling a pool
 performs a read-only check and then monitors once per hour. It schedules one ping
 after an observed weekly reset, with a 60-second grace plus the scheduler tick.
+
+Argon uses its own `gemini-argon-wtu-weekly` bucket and the explicit
+`gemini-4-argon-low` model by default. It is a weekly-only pool: no separate
+five-hour quota, daily 06:30 schedule, or morning-reset follow-up is inferred.
+A missing, disabled, invalid, or exhausted Argon bucket blocks sending; a full
+shared Gemini bucket is not a fallback. Shared-pool resets cannot trigger Argon.
+Accounts whose report does not expose the separate Argon bucket cannot use this
+Argon warm-up, even if their plan includes Argon in another pool. Existing saved
+state migrates with Argon Auto off and other pool selections/pauses unchanged.
+For an unused weekly window with no established reset, **Ping now** starts the
+initial timer; enabling Auto does not invent a reset or send immediately.
+
 The **Gemini 5-hour** and **Claude/GPT 5-hour** cards also have independent daily
 schedule checkboxes labeled **06:30**, plus the manual ping button. The default
 daily time is **06:30 local**, aiming to start a window with a reset around **11:30**.
@@ -648,10 +660,10 @@ migrate only when recomputed using the same current credential and unchanged mod
 this does not change any schedule switch, handled occurrence, or pause. Startup
 failures identify the failing phase and exit code without exposing raw stderr.
 
-The defaults are `gemini-3.8-flash-medium` and `claude-sonnet-4-6`. The explicit
+The defaults are `gemini-3.8-flash-medium`, `gemini-4-argon-low`, and `claude-sonnet-4-6`. The explicit
 model's native effort preset is retained: Gemini's `-medium` conflicts with a
 `--effort low` override, and Sonnet 4.6 does not support `--effort`. Change models using `antigravityWarmupGeminiModel`,
-`antigravityWarmupThirdPartyModel`, and `antigravityWarmupCLI` in the Linux settings
+`antigravityWarmupArgonModel`, `antigravityWarmupThirdPartyModel`, and `antigravityWarmupCLI` in the Linux settings
 or the corresponding fields. An unsupported explicit model fails; it is not
 silently replaced. The private `/usage` preflight validates the chosen model
 before sending. Only the literal `ping` invocation disables slash expansion;
@@ -667,7 +679,8 @@ native keyring/file, and performs the
 authoritative preflight in a temporary HOME, XDG directories, and empty working
 directory. Only a sufficiently fresh access token is copied to the private profile;
 the refresh credential is not copied. Both weekly and five-hour quota must be known
-and available. The model invocation uses `--sandbox`, `--disable-slash-commands`,
+and available for shared Gemini and Claude/GPT; Argon requires its separate weekly
+quota only. The model invocation uses `--sandbox`, `--disable-slash-commands`,
 deny-all file/command/URL/MCP rules, no approval bypass, and **`useG1Credits: false`**.
 There is no purchase, credit-redemption, or banked-reset action. The native settings,
 including a user's normal paid-credit preference, are not changed.

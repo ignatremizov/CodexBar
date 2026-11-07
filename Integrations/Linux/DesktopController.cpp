@@ -65,7 +65,8 @@ DesktopController::DesktopController(const QString &cliOverride, QObject *parent
     });
     m_agyWarmup = new AntigravityWarmup(QDir::homePath(), QFileInfo(m_configPath).absolutePath() + "/antigravity-warmup.json", this);
     m_agyWarmup->configure(m_settings.value("antigravityWarmupCLI").toString(),
-        m_settings.value("antigravityWarmupGeminiModel").toString(), m_settings.value("antigravityWarmupThirdPartyModel").toString());
+        m_settings.value("antigravityWarmupGeminiModel").toString(), m_settings.value("antigravityWarmupThirdPartyModel").toString(),
+        m_settings.value("antigravityWarmupArgonModel").toString());
     connect(m_agyWarmup, &AntigravityWarmup::changed, this, [this] {
         if (!warmupBusy()) dispatchUsageJobs();
         emit changed();
@@ -200,12 +201,12 @@ bool DesktopController::validate(QVariantMap &values) {
         m_configError = "Specify the agy executable for Antigravity warm-up."; return false;
     }
     values["antigravityWarmupCLI"] = agy;
-    for (const auto &key : {"antigravityWarmupGeminiModel", "antigravityWarmupThirdPartyModel"}) {
+    for (const auto &key : {"antigravityWarmupGeminiModel", "antigravityWarmupThirdPartyModel", "antigravityWarmupArgonModel"}) {
         const auto slug = values.value(key).toString().trimmed();
-        const bool correctFamily = QString(key).contains("Gemini") ? slug.startsWith("gemini-") :
-            slug.startsWith("claude-") || slug.startsWith("gpt-");
-        if (!correctFamily || !QRegularExpression("^[a-z0-9_.-]{1,100}$").match(slug).hasMatch()) {
-            m_configError = "Specify an explicit Antigravity model in the matching Gemini or Claude/GPT family."; return false;
+        const auto family = QString(key).contains("Argon") ? QString("gemini-argon") :
+            QString(key).contains("Gemini") ? QString("gemini") : QString("third-party");
+        if (!AntigravityWarmup::modelMatchesFamily(family, slug)) {
+            m_configError = "Specify an explicit model matching the shared Gemini, Gemini 4 Argon, or Claude/GPT pool."; return false;
         }
         values[key] = slug;
     }
@@ -223,7 +224,8 @@ void DesktopController::loadSettings(const QString &cliOverride) {
         {"codexAccountOrder", QStringList{}},
         {"codexWarmupCLI", "codex"}, {"codexWarmupModel", CodexWarmup::defaultModel},
         {"antigravityWarmupCLI", qEnvironmentVariable("ANTIGRAVITY_CLI_PATH", "agy")},
-        {"antigravityWarmupGeminiModel", "gemini-3.8-flash-medium"}, {"antigravityWarmupThirdPartyModel", "claude-sonnet-4-6"}};
+        {"antigravityWarmupGeminiModel", "gemini-3.8-flash-medium"}, {"antigravityWarmupThirdPartyModel", "claude-sonnet-4-6"},
+        {"antigravityWarmupArgonModel", "gemini-4-argon-low"}};
     m_configPath = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/codexbar/linux.json";
     QFile file(m_configPath);
     QVariantMap candidate = m_settings;
@@ -250,7 +252,7 @@ void DesktopController::loadSettings(const QString &cliOverride) {
 bool DesktopController::saveSettings(const QVariantMap &changes) {
     if (m_configBlocked) { emit settingsChanged(); return false; }
     if (warmupBusy() && (changes.contains("codexWarmupCLI") || changes.contains("codexWarmupModel") || changes.contains("executable") ||
-        changes.contains("antigravityWarmupCLI") || changes.contains("antigravityWarmupGeminiModel") || changes.contains("antigravityWarmupThirdPartyModel"))) {
+        changes.contains("antigravityWarmupCLI") || changes.contains("antigravityWarmupGeminiModel") || changes.contains("antigravityWarmupThirdPartyModel") || changes.contains("antigravityWarmupArgonModel"))) {
         m_configError = "Wait for the current ping to finish before changing its settings."; emit settingsChanged(); return false;
     }
     QVariantMap next = m_settings;
@@ -266,7 +268,8 @@ bool DesktopController::saveSettings(const QVariantMap &changes) {
     m_settings = next; m_configError.clear();
     m_activity->configure(m_settings.value("codexWarmupCLI").toString());
     m_agyWarmup->configure(m_settings.value("antigravityWarmupCLI").toString(),
-        m_settings.value("antigravityWarmupGeminiModel").toString(), m_settings.value("antigravityWarmupThirdPartyModel").toString());
+        m_settings.value("antigravityWarmupGeminiModel").toString(), m_settings.value("antigravityWarmupThirdPartyModel").toString(),
+        m_settings.value("antigravityWarmupArgonModel").toString());
     m_warmup->configure(m_settings.value("codexWarmupCLI").toString(), m_settings.value("executable").toString(),
         m_settings.value("codexWarmupModel").toString());
     if (queryChanged) {

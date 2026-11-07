@@ -137,12 +137,12 @@ public:
                     " shortly after each known weekly reset?\n\n"
                     "This consumes quota and starts the next usage window. No rollout is saved, "
                     "and an uncertain or failed attempt is not automatically retried." : morning ?
-                    "Send one daily ping to the " + QString(family == "gemini" ? "Gemini" : "Claude/GPT") +
+                    "Send one daily ping to the " + AntigravityWarmup::familyLabel(family) +
                     " pool at " + time + " local time, using the agy CLI account?\n\n"
                     "Targets a reset about five hours later. Skips an already-running five-hour window, "
                     "unknown or exhausted quota, and sends at most once per day. No catch-up more than ten minutes late. "
                     "Uses quota, with paid AI credits disabled. Weekly Auto is separate." :
-                    "Automatically ping the " + QString(family == "gemini" ? "Gemini" : "Claude/GPT") +
+                    "Automatically ping the " + AntigravityWarmup::familyLabel(family) +
                     " pool after its weekly reset, using the agy CLI's signed-in account?\n\n"
                     "Checks quota hourly and sends one ping when a fresh weekly window is observed. "
                     "Uses quota, not paid AI credits. An uncertain sent attempt is not retried. "
@@ -223,6 +223,7 @@ public:
         const auto planLabel = planStyle.value("label").toString();
         const auto planColor = planStyle.value("color").toString();
         m_title->setText(title);
+        m_title->setWordWrap(m_agyFamily == "gemini-argon");
         m_title->setToolTip(planLabel.isEmpty() ? title : title + " · " + planLabel);
         m_title->setAccessibleDescription(planLabel);
         const auto titleStyle = QString("color:%1; background:transparent; border:none;")

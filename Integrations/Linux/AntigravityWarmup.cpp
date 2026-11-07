@@ -25,15 +25,35 @@ qint64 epoch(const QJsonValue &v) {
 }
 }
 
-QStringList AntigravityWarmup::families() { return {"gemini", "third-party"}; }
+QStringList AntigravityWarmup::families() { return {"gemini", "gemini-argon", "third-party"}; }
+
+QString AntigravityWarmup::familyLabel(const QString &family) {
+    if (family == "gemini") return "Gemini";
+    if (family == "gemini-argon") return "Gemini 4 Argon";
+    if (family == "third-party") return "Claude/GPT";
+    return {};
+}
+
+bool AntigravityWarmup::supportsMorning(const QString &family) {
+    return family == "gemini" || family == "third-party";
+}
+
+bool AntigravityWarmup::modelMatchesFamily(const QString &family, const QString &model) {
+    if (!QRegularExpression("^[a-z0-9_.-]{1,100}$").match(model).hasMatch()) return false;
+    if (family == "gemini-argon")
+        return QRegularExpression("^gemini-4-argon(?:-(?:low|medium|high))?$").match(model).hasMatch();
+    if (family == "gemini") return model.startsWith("gemini-") && !model.contains("argon");
+    return family == "third-party" && (model.startsWith("claude-") || model.startsWith("gpt-"));
+}
 
 QString AntigravityWarmup::familyForWindow(const QString &key) {
+    if (key == "antigravity-quota-summary-gemini-argon-wtu-weekly") return "gemini-argon";
     if (key == "antigravity-quota-summary-gemini-weekly" || key == "antigravity-quota-summary-gemini-5h") return "gemini";
     if (key == "antigravity-quota-summary-3p-weekly" || key == "antigravity-quota-summary-3p-5h") return "third-party";
     return {};
 }
 
-void AntigravityWarmup::configure(const QString &cli, const QString &gemini, const QString &thirdParty) {
+void AntigravityWarmup::configure(const QString &cli, const QString &gemini, const QString &thirdParty, const QString &argon) {
     if (busy()) return;
     auto executable = cli.trimmed();
     QString legacyDefault;
@@ -47,7 +67,7 @@ void AntigravityWarmup::configure(const QString &cli, const QString &gemini, con
         if (executable.isEmpty()) executable = native;
     }
     m_cli = executable;
-    m_models = {{"gemini", gemini}, {"third-party", thirdParty}};
+    m_models = {{"gemini", gemini}, {"gemini-argon", argon}, {"third-party", thirdParty}};
     if (!legacyDefault.isEmpty() && legacyDefault != m_cli) {
         const auto priorBinding = bindingForExecutable(legacyDefault);
         const auto currentBinding = binding();
@@ -103,7 +123,8 @@ QVariantMap AntigravityWarmup::state(const QString &family) const {
     const auto at = r.reset > 0 ? QDateTime::fromSecsSinceEpoch(r.reset + grace).toUTC().toString(Qt::ISODate) : QString();
     const auto morning = nextMorning(r);
     const auto followup = followupTarget(r);
-    return {{"family", family}, {"enabled", r.enabled}, {"paused", paused}, {"available", available},
+    return {{"family", family}, {"label", familyLabel(family)}, {"supportsMorning", supportsMorning(family)},
+        {"enabled", r.enabled}, {"paused", paused}, {"available", available},
         {"model", m_models.value(family)}, {"busy", busy() && (m_family.isEmpty() || m_family == family)},
         {"resetAt", at}, {"pending", r.pending}, {"checkedAt", double(r.checked * 1000)},
         {"morningEnabled", r.morningEnabled}, {"morningTime", r.morningTime},
@@ -160,7 +181,8 @@ void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas) {
         auto &r = m_records[family];
         if (!r.enabled || r.paused || r.binding != m_binding) continue;
         if (!quotas.contains(family)) {
-            r.status = "Weekly or five-hour quota unavailable; no ping scheduled from this check";
+            r.status = supportsMorning(family) ? "Weekly or five-hour quota unavailable; no ping scheduled from this check" :
+                "Argon weekly quota unavailable; no ping scheduled from this check";
             continue;
         }
         const auto w = quotas[family].weekly;
@@ -195,7 +217,8 @@ bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quo
         for (const auto &b : buckets.toArray()) {
             const auto bucket = b.toObject();
             const auto id = bucket["id"].toString();
-            if (!QStringList{"gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"}.contains(id)) continue;
+            const auto family = familyForWindow("antigravity-quota-summary-" + id);
+            if (family.isEmpty()) continue;
             if (seen.contains(id)) return false;
             seen.insert(id);
             if (bucket.contains("disabled") && (!bucket["disabled"].isBool() || bucket["disabled"].toBool())) continue;
@@ -205,12 +228,13 @@ bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quo
             const auto duration = id.endsWith("weekly") ? week : 5 * 3600;
             if (!value.isDouble() || !std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
                 reset <= 0 || reset > m_now() + duration + 3600) continue;
-            auto &q = quotas[id.startsWith("gemini") ? "gemini" : "third-party"];
+            auto &q = quotas[family];
             if (id.endsWith("weekly")) q.weekly = {fraction, reset}; else q.session = {fraction, reset};
         }
     }
     for (const auto &key : quotas.keys())
-        if (quotas[key].weekly.remaining < 0 || quotas[key].session.remaining < 0) quotas.remove(key);
+        if (quotas[key].weekly.remaining < 0 || (supportsMorning(key) && quotas[key].session.remaining < 0))
+            quotas.remove(key);
     return !quotas.isEmpty();
 }
 
@@ -218,7 +242,7 @@ void AntigravityWarmup::load() {
     if (!QFileInfo::exists(m_path)) return;
     const auto root = QJsonDocument::fromJson(UsageSnapshotStore::readRegularFile(m_path)).object();
     const auto records = root["families"].toObject();
-    if (root["version"].toInt() != 1 || records.size() > 2 || !root["families"].isObject()) { m_blocked = true; return; }
+    if (root["version"].toInt() != 1 || records.size() > families().size() || !root["families"].isObject()) { m_blocked = true; return; }
     for (auto it = records.begin(); it != records.end(); ++it) {
         const auto v = it.value().toObject();
         bool valid = families().contains(it.key()) && v["enabled"].isBool() && v["paused"].isBool() &&
@@ -264,6 +288,9 @@ void AntigravityWarmup::load() {
             r.morningReset = qint64(followup["morningReset"].toDouble());
             r.followupClaimed = qint64(followup["claimedReset"].toDouble());
             r.followupStatus = followup["status"].toString();
+        }
+        if (!supportsMorning(it.key()) && (r.morningEnabled || r.followupEnabled)) {
+            m_blocked = true; m_records.clear(); return;
         }
         if (v["inFlight"].toBool()) { r.paused = true; r.status = "Interrupted ping; check manually before re-enabling"; }
         m_records[it.key()] = r;

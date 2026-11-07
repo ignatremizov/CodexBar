@@ -65,6 +65,7 @@ ApplicationWindow {
         agyCLI.text = s.antigravityWarmupCLI;
         agyGemini.text = s.antigravityWarmupGeminiModel;
         agyThirdParty.text = s.antigravityWarmupThirdPartyModel;
+        agyArgon.text = s.antigravityWarmupArgonModel;
     }
     Shortcut { sequence: "Escape"; onActivated: window.hide() }
     header: ToolBar {
@@ -245,13 +246,15 @@ ApplicationWindow {
                     contentItem: ColumnLayout {
                         spacing: 8
                         Label {
-                            text: "Weekly Auto follows quota resets. Daily five-hour warm-up targets a chosen local time, initially 06:30 for a reset around 11:30. Each pool has independent switches; both modes are off by default."
+                            text: "Weekly Auto follows quota resets. Daily five-hour warm-up targets a chosen local time, initially 06:30 for a reset around 11:30. Argon has its own weekly-only pool. Each pool has independent switches, off by default."
                             Layout.fillWidth: true; wrapMode: Text.Wrap
                         }
                         Label { text: "agy executable" }
                         TextField { id: agyCLI; Layout.fillWidth: true; placeholderText: "agy"; selectByMouse: true }
-                        Label { text: "Gemini model (uses the model's effort preset)" }
+                        Label { text: "Shared Gemini model (uses the model's effort preset)" }
                         TextField { id: agyGemini; Layout.fillWidth: true; selectByMouse: true }
+                        Label { text: "Gemini 4 Argon model (weekly-only; default low preset)" }
+                        TextField { id: agyArgon; objectName: "agyArgonModel"; Layout.fillWidth: true; selectByMouse: true }
                         Label { text: "Claude/GPT model (uses the model's effort preset)" }
                         TextField { id: agyThirdParty; Layout.fillWidth: true; selectByMouse: true }
                         Label {
@@ -262,6 +265,7 @@ ApplicationWindow {
                             model: desktop.antigravityWarmupPools
                             ColumnLayout {
                                 required property var modelData
+                                objectName: "agyWarmupPool:" + modelData.family
                                 Layout.fillWidth: true; spacing: 3
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -286,6 +290,8 @@ ApplicationWindow {
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8
                                 }
                                 RowLayout {
+                                    objectName: "agyMorning:" + modelData.family
+                                    visible: modelData.supportsMorning
                                     Layout.fillWidth: true
                                     Label { text: "Daily five-hour warm-up"; Layout.fillWidth: true }
                                     TextField {
@@ -313,6 +319,7 @@ ApplicationWindow {
                                     }
                                 }
                                 Label {
+                                    visible: modelData.supportsMorning
                                     text: (modelData.paused && modelData.morningEnabled ? "Daily ping paused · " : "") +
                                         (modelData.morningStatus || "Daily ping off") +
                                         (modelData.morningEnabled && !modelData.paused && modelData.morningNextAt ?
@@ -320,6 +327,8 @@ ApplicationWindow {
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8
                                 }
                                 RowLayout {
+                                    objectName: "agyFollowup:" + modelData.family
+                                    visible: modelData.supportsMorning
                                     Layout.fillWidth: true
                                     Label { text: "One ping after morning reset"; Layout.fillWidth: true; wrapMode: Text.Wrap }
                                     Button {
@@ -333,6 +342,7 @@ ApplicationWindow {
                                     }
                                 }
                                 Label {
+                                    visible: modelData.supportsMorning
                                     text: modelData.paused && modelData.followupEnabled ? "Follow-up paused" :
                                         modelData.followupNextAt ? "Follow-up: " + new Date(modelData.followupNextAt).toLocaleString() :
                                         modelData.followupStatus || "Off · requires a confirmed daily warm-up; no five-hour repeat loop"
@@ -454,7 +464,7 @@ ApplicationWindow {
                         refreshOnOpen: refreshOnOpen.checked, showTray: tray.checked, executable: executable.text.trim(),
                         codexWarmupCLI: warmupCLI.text.trim(), codexWarmupModel: warmupModel.text.trim(),
                         antigravityWarmupCLI: agyCLI.text.trim(), antigravityWarmupGeminiModel: agyGemini.text.trim(),
-                        antigravityWarmupThirdPartyModel: agyThirdParty.text.trim()})) {
+                        antigravityWarmupThirdPartyModel: agyThirdParty.text.trim(), antigravityWarmupArgonModel: agyArgon.text.trim()})) {
                         window.load();
                         window.feedback = "Settings saved";
                     }

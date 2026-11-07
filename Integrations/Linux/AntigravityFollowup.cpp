@@ -14,7 +14,7 @@ QDateTime AntigravityWarmup::followupTarget(const Record &r) const {
 }
 
 bool AntigravityWarmup::setFollowupEnabled(const QString &family, bool enabled) {
-    if (busy() || m_blocked || !families().contains(family)) return false;
+    if (busy() || m_blocked || !supportsMorning(family)) return false;
     refreshCredentials(true);
     auto &r = m_records[family];
     // A follow-up switch cannot enable morning/weekly sending or authorize
@@ -26,6 +26,7 @@ bool AntigravityWarmup::setFollowupEnabled(const QString &family, bool enabled) 
 }
 
 bool AntigravityWarmup::checkFollowupDue(const QString &family) {
+    if (!supportsMorning(family)) return false;
     auto &r = m_records[family];
     if (state(family)["paused"].toBool()) return false;
     const auto target = followupTarget(r);
