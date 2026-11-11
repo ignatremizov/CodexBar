@@ -123,7 +123,7 @@ QVariantMap AntigravityWarmup::state(const QString &family) const {
     const auto at = r.reset > 0 ? QDateTime::fromSecsSinceEpoch(r.reset + grace).toUTC().toString(Qt::ISODate) : QString();
     const auto morning = nextMorning(r);
     const auto followup = followupTarget(r);
-    return {{"family", family}, {"label", familyLabel(family)}, {"supportsMorning", supportsMorning(family)},
+    QVariantMap result{{"family", family}, {"label", familyLabel(family)}, {"supportsMorning", supportsMorning(family)},
         {"enabled", r.enabled}, {"paused", paused}, {"available", available},
         {"model", m_models.value(family)}, {"busy", busy() && (m_family.isEmpty() || m_family == family)},
         {"resetAt", at}, {"pending", r.pending}, {"checkedAt", double(r.checked * 1000)},
@@ -136,6 +136,9 @@ QVariantMap AntigravityWarmup::state(const QString &family) const {
             followup.toString(Qt::ISODate) : QString()},
         {"status", m_blocked ? "Warm-up state unavailable; no pings will be sent" : current.isEmpty() ?
             m_credentials.error : mismatch ? "agy credentials or model changed; re-enable to confirm" : r.status}};
+    addPresentation(result, r);
+    if (mismatch) { result["lastPingText"] = QString(); result["lastSuccessAt"] = 0; }
+    return result;
 }
 
 bool AntigravityWarmup::setEnabled(const QString &family, bool enabled) {
@@ -257,6 +260,21 @@ void AntigravityWarmup::load() {
             v["enabled"].toBool(), v["paused"].toBool(), v["pending"].toBool(),
             qint64(v["reset"].toDouble()), qint64(v["claimed"].toDouble()), qint64(v["attempted"].toDouble()),
             qint64(v["checked"].toDouble()), n};
+        if (v.contains("lastSuccess")) {
+            const auto success = v["lastSuccess"].toObject();
+            const auto kind = success["kind"].toString();
+            if (!v["lastSuccess"].isObject() || !integer(success["at"]) || success["at"].toDouble() <= 0 ||
+                success["at"].toDouble() > r.attempted ||
+                !QStringList{"manual", "weekly", "morning", "followup", "verified"}.contains(kind)) {
+                m_blocked = true; m_records.clear(); return;
+            }
+            r.lastSuccess = qint64(success["at"].toDouble()); r.lastSuccessKind = kind;
+        } else if (r.status == "Ping completed; next reported weekly reset recorded" &&
+                   r.attempted > 0 && r.checked >= r.attempted) {
+            // This exact legacy terminal state is written only after quota
+            // verification. Its trigger type was not stored; do not guess it.
+            r.lastSuccess = r.attempted; r.lastSuccessKind = "verified";
+        }
         if (v.contains("morning")) {
             const auto morning = v["morning"].toObject();
             const auto date = morning["handledDate"].toString();
@@ -310,6 +328,11 @@ bool AntigravityWarmup::save() {
                 {"handledDate", r.morningHandledDate}, {"status", r.morningStatus}, {"sessionReset", double(r.sessionReset)}}},
             {"followup", QJsonObject{{"enabled", r.followupEnabled}, {"morningReset", double(r.morningReset)},
                 {"claimedReset", double(r.followupClaimed)}, {"status", r.followupStatus}}}};
+        if (r.lastSuccess > 0) {
+            auto record = records[it.key()].toObject();
+            record["lastSuccess"] = QJsonObject{{"at", double(r.lastSuccess)}, {"kind", r.lastSuccessKind}};
+            records[it.key()] = record;
+        }
     }
     QSaveFile file(m_path);
     const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"families", records}}).toJson();

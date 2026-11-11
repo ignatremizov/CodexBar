@@ -101,7 +101,8 @@ function durationText(seconds) {
 function freshness(entry, now) {
     if (!entry.lastSuccessAt) return entry.checking ? "Checking…" : "Not checked";
     var age = Math.max(0, (now - entry.lastSuccessAt) / 1000);
-    var text = (entry.restored ? "Cached · " : entry.stale ? "Outdated · " : "Checked · ") +
+    var text = (entry.restored ? "Cached · " : entry.stale ? "Outdated · " :
+        entry.provider === "antigravity" ? "Quota checked · " : "Checked · ") +
         (age < 60 ? "just now" : durationText(age) + " ago");
     return text + (entry.checking ? " · checking…" : "");
 }
@@ -343,6 +344,20 @@ function providerName(id) {
     var names = {codex: "Codex", claude: "Claude", copilot: "GitHub Copilot", gemini: "Gemini",
         cursor: "Cursor", antigravity: "Antigravity", openrouter: "OpenRouter", kiro: "Kiro"};
     return names[id] || (id ? id.charAt(0).toUpperCase() + id.slice(1) : "Unknown provider");
+}
+
+// Keep near-full and near-empty quotas truthful without crowding compact cards.
+// A tiny successful ping must not look identical to an untouched 100% bucket.
+function quotaPercentText(window, mode) {
+    var used = number(window.usedPercent);
+    var left = number(window.remaining);
+    if (used === null && left === null) return "—";
+    var value = used === null ? quotaValue(left, mode) : mode === "used" ? used : 100 - used;
+    value = Math.max(0, Math.min(100, value));
+    var rounded = Math.round(value);
+    if (value > 0 && rounded === 0) return "<1%";
+    if (value < 100 && rounded === 100) return ">99%";
+    return rounded + "%";
 }
 
 function quotaValue(remaining, mode) { return mode === "used" ? 100 - remaining : remaining; }

@@ -70,7 +70,9 @@ Frame {
                     Label { text: modelData.label; Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap }
                     Label {
                         text: scalar ? (modelData.displayValue || Usage.metricText(modelData)) :
-                            Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay) + "% " + (desktop.settings.quotaDisplay === "used" ? "used" : "left")
+                            (root.entry.provider === "antigravity" ? Usage.quotaPercentText(modelData, desktop.settings.quotaDisplay) :
+                                Usage.quotaValue(modelData.remaining, desktop.settings.quotaDisplay) + "%") +
+                            " " + (desktop.settings.quotaDisplay === "used" ? "used" : "left")
                         font.bold: true
                     }
                 }

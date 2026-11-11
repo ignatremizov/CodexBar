@@ -260,6 +260,8 @@ void AntigravityWarmup::completed(bool failed) {
                 r.morningReset = q.session.reset;
                 if (r.followupEnabled) r.followupStatus = "Waiting for the confirmed morning reset";
             }
+            r.lastSuccess = r.attempted;
+            r.lastSuccessKind = m_operation == Operation::Morning ? "morning" : "followup";
             // A follow-up's reset is display data, not another scheduled send.
             finish(QString(m_operation == Operation::Morning ? "Morning" : "Follow-up") + " ping completed · reported reset " +
                 QDateTime::fromSecsSinceEpoch(q.session.reset, m_zone()).toString("ddd HH:mm"), false); return;
@@ -269,6 +271,8 @@ void AntigravityWarmup::completed(bool failed) {
         }
         r.reset = q.weekly.reset;
         r.sessionReset = q.session.reset;
+        r.lastSuccess = r.attempted;
+        r.lastSuccessKind = m_operation == Operation::Automatic ? "weekly" : "manual";
         finish("Ping completed; next reported weekly reset recorded", false); return;
     }
     // A read reporting exhausted quota is never permission to use paid credits,

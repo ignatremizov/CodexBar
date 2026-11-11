@@ -613,6 +613,25 @@ uses one model call per pool, while a recent successful ping prevents a duplicat
 Post-send verification records the actual provider-reported reset, with a two-minute
 clock/rounding tolerance; 11:30 is a target, not a guaranteed reset time.
 
+### Reading the schedule status
+
+The popup and Settings show separate **Weekly auto**, **Next morning ping**, and
+**After-reset ping** lines, including explicit off and paused states. Dates and
+times are local. A weekly time is the next reset **check**, not an unconditional
+model send. A midday time with `~` is an estimate conditional on the next morning
+ping succeeding; it becomes an exact reset-plus-one-minute check only after that
+morning's quota verification. Enabling it after today's catch-up window waits for
+the next eligible morning, rather than sending an afternoon catch-up.
+
+**Last confirmed ping** is recorded only after a successful model response and
+quota verification. It survives restart and later monitor failures; a quota check
+or an unconfirmed attempt never becomes a success. Older files retain their dated
+confirmed morning result when present, without inventing an exact send timestamp.
+**Quota checked** freshness and ping history describe different operations. Tiny
+Antigravity usage renders as **>99%** remaining (or **<1%** used), rather than
+rounding away a ping; the popup percentage tooltip includes the finer reading.
+A fully reset meter does not imply that an earlier ping failed.
+
 ### One follow-up after the morning reset
 
 Each five-hour card also has **Ping again after morning reset**. Enable the daily

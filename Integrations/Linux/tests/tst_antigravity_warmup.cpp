@@ -145,6 +145,124 @@ class AntigravityWarmupTests : public QObject {
     Q_OBJECT
 private slots:
 
+    void schedulePresentationSeparatesOptInsEstimatesAndVerifiedPings() {
+        AgyFixture f; f.localTime(QDate(2026, 11, 9), QTime(6, 29));
+        auto state = f.warmup->state("gemini");
+        QCOMPARE(state["weeklySummary"].toString(), QString("Weekly auto: off"));
+        QCOMPARE(state["morningSummary"].toString(), QString("Morning ping: off"));
+        QCOMPARE(state["followupSummary"].toString(), QString("After-reset ping: off"));
+        QVERIFY(state["lastPingText"].toString().isEmpty());
+        QVERIFY(f.warmup->setMorningEnabled("gemini", true));
+        QVERIFY(f.warmup->setFollowupEnabled("gemini", true));
+        state = f.warmup->state("gemini");
+        QVERIFY(state["morningSummary"].toString().contains("Mon 9 Nov 06:30 local"));
+        QVERIFY(state["followupSummary"].toString().contains("~Mon 9 Nov 11:31 local"));
+        QVERIFY(state["followupSummary"].toString().contains("after morning succeeds"));
+        QVERIFY(f.calls().isEmpty());
+        f.advance(60); f.control({{"session", 1.0}, {"sessionSeconds", 18000}, {"unchangedReset", true}});
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1);
+        state = f.warmup->state("gemini");
+        QCOMPARE(state["lastSuccessAt"].toLongLong(), f.now * 1000);
+        QCOMPARE(state["lastPingText"].toString(), QString("Last confirmed ping: Mon 9 Nov 06:30 · morning"));
+        QVERIFY(state["followupSummary"].toString().contains("Mon 9 Nov 11:31 local"));
+        QVERIFY(!state["followupSummary"].toString().contains("~"));
+        QVERIFY(state["morningSummary"].toString().contains("Tue 10 Nov 06:30"));
+        f.recreate(); QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"], state["lastSuccessAt"]);
+        f.advance(5 * 3600 + 60); f.warmup->checkDue();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); QCOMPARE(f.pings(), 2);
+        state = f.warmup->state("gemini");
+        QCOMPARE(state["lastPingText"].toString(), QString("Last confirmed ping: Mon 9 Nov 11:31 · after-reset"));
+        QVERIFY(state["followupSummary"].toString().contains("~Tue 10 Nov 11:31"));
+        f.recreate(); QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"], state["lastSuccessAt"]);
+        f.advance(61); f.control({{"failKind", "quota"}});
+        QVERIFY(f.warmup->ping("gemini")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"], state["lastSuccessAt"]);
+        QVERIFY(QFile::remove(f.root.filePath("pinged-gemini"))); // Fail only verification of the NEXT fake ping.
+        f.control({{"failVerify", true}});
+        QVERIFY(f.warmup->ping("gemini")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 3);
+        QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"], state["lastSuccessAt"]);
+        QCOMPARE(f.warmup->state("gemini")["followupSummary"].toString(), QString("After-reset ping: paused"));
+    }
+
+    void unverifiedReadsAndMalformedSuccessCannotBecomePingHistory() {
+        AgyFixture f; f.control({{"failKind", "quota"}});
+        QVERIFY(f.warmup->ping("gemini")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini")["lastPingText"].toString().isEmpty());
+        f.control({}); QVERIFY(f.warmup->setEnabled("gemini", true));
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"].toLongLong(), 0LL);
+        auto root = QJsonDocument::fromJson(f.read("state.json")).object();
+        auto families = root["families"].toObject(); auto record = families["gemini"].toObject();
+        record["lastSuccess"] = QJsonObject{{"at", double(f.now)}, {"kind", "morning"}};
+        families["gemini"] = record; root["families"] = families;
+        f.write("state.json", QJsonDocument(root).toJson()); f.recreate();
+        QVERIFY(f.warmup->state("gemini")["paused"].toBool());
+        QVERIFY(!f.warmup->ping("gemini")); QCOMPARE(f.pings(), 0);
+    }
+
+    void lateFollowupOptInShowsNextMorningNotExpiredDeadline() {
+        AgyFixture f; f.localTime(QDate(2026, 11, 9), QTime(6, 30));
+        f.control({{"session", 1.0}, {"sessionSeconds", 18000}, {"unchangedReset", true}});
+        QVERIFY(f.warmup->setMorningEnabled("gemini", true));
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        f.advance(6 * 3600);
+        QVERIFY(f.warmup->setFollowupEnabled("gemini", true));
+        auto state = f.warmup->state("gemini");
+        QVERIFY(state["followupNextAt"].toString().isEmpty());
+        QVERIFY(state["followupSummary"].toString().contains("~Tue 10 Nov 11:31"));
+        const auto calls = f.calls().size();
+        f.warmup->checkDue(); QVERIFY(!f.warmup->busy());
+        QCOMPARE(f.calls().size(), calls); QCOMPARE(f.pings(), 1);
+        QVERIFY(f.warmup->state("gemini")["followupSummary"].toString().contains("after morning succeeds"));
+        QVERIFY(f.warmup->state("gemini")["followupDetail"].toString().contains("Mon 9 Nov 11:31 passed"));
+    }
+
+    void legacyMorningResultIsDatedButDoesNotInventSuccessTimestamp() {
+        AgyFixture f; f.prepareFollowup(); f.warmup->checkDue();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        auto root = QJsonDocument::fromJson(f.read("state.json")).object();
+        auto families = root["families"].toObject(); auto record = families["gemini"].toObject();
+        record.remove("lastSuccess"); families["gemini"] = record; root["families"] = families;
+        f.write("state.json", QJsonDocument(root).toJson()); f.recreate();
+        QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"].toLongLong(), 0LL);
+        QVERIFY(f.warmup->state("gemini")["lastPingText"].toString().contains("Last confirmed morning: Fri 25 Sep"));
+        f.auth("different-profile");
+        QVERIFY(f.warmup->state("gemini")["lastPingText"].toString().isEmpty());
+    }
+
+    void legacyVerifiedPingSurvivesMonitoringWithoutGuessingTrigger() {
+        AgyFixture f;
+        QVERIFY(f.warmup->ping("gemini-argon")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        auto root = QJsonDocument::fromJson(f.read("state.json")).object();
+        auto families = root["families"].toObject(); auto record = families["gemini-argon"].toObject();
+        record.remove("lastSuccess"); families["gemini-argon"] = record; root["families"] = families;
+        f.write("state.json", QJsonDocument(root).toJson()); f.recreate();
+        QCOMPARE(f.warmup->state("gemini-argon")["lastSuccessAt"].toLongLong(), f.now * 1000);
+        QVERIFY(f.warmup->state("gemini-argon")["lastPingText"].toString().endsWith("verified"));
+        QVERIFY(f.warmup->setEnabled("gemini-argon", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); f.recreate();
+        QCOMPARE(f.warmup->state("gemini-argon")["lastSuccessAt"].toLongLong(), f.now * 1000);
+        QCOMPARE(f.pings(), 1);
+    }
+
+    void weeklySummaryDistinguishesUnusedDueAndDisabled() {
+        AgyFixture f; f.control({{"weekly", 1.0}});
+        QVERIFY(f.warmup->setEnabled("gemini-argon", true));
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini-argon")["weeklySummary"].toString().contains("waiting for first use"));
+        QVERIFY(f.warmup->state("gemini-argon")["lastPingText"].toString().isEmpty());
+        f.control({}); QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini-argon")["weeklySummary"].toString().contains("next reset check"));
+        f.advance(161);
+        QVERIFY(f.warmup->state("gemini-argon")["weeklySummary"].toString().contains("due; waiting"));
+        QVERIFY(f.warmup->setEnabled("gemini-argon", false));
+        QCOMPARE(f.warmup->state("gemini-argon")["weeklySummary"].toString(), QString("Weekly auto: off"));
+        QCOMPARE(f.pings(), 0);
+    }
+
+
     void argonUsesOnlyItsWeeklyPoolAndNeverEnablesDailyPings() {
         AgyFixture f;
         f.control({{"onlyFamily", "gemini-argon"}, {"session", 0.0}});

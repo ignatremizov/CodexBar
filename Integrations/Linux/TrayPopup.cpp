@@ -84,6 +84,7 @@ public:
         m_selected->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
         m_selected->setStyleSheet("color:#315fb2; background:transparent; border:none;");
         m_value = textLabel({}, 16, true, this);
+        m_value->setObjectName("quota-value");
         m_value->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Preferred);
         m_check = new QToolButton(this);
         m_check->setObjectName("check");
@@ -177,7 +178,7 @@ public:
         m_note->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
         m_note->setStyleSheet("color:#46586d; background:transparent; border:none;");
         layout->addWidget(m_note);
-        m_followup = new QCheckBox("Ping again after morning reset", this);
+        m_followup = new QCheckBox("After-reset ping (~11:31)", this);
         m_followup->setObjectName("followup-ping");
         auto followupFont = m_followup->font(); followupFont.setPixelSize(11); m_followup->setFont(followupFont);
         m_followup->setCursor(Qt::PointingHandCursor);
@@ -233,6 +234,14 @@ public:
         m_value->setText(!numeric.isEmpty() ? numeric.value("displayValue").toString() :
             remaining < 0 ? "—" : QString("%1%").arg(used ? 100 - remaining : remaining));
         m_value->setToolTip(!numeric.isEmpty() ? numeric.value("period").toString() : used ? "Quota used" : "Quota remaining");
+        if (m_provider == "antigravity" && windows.size() == 1) {
+            const auto metric = windows.first().toMap();
+            if (metric.contains("displayPercentText")) m_value->setText(metric.value("displayPercentText").toString());
+            if (metric.contains("usedPercent")) m_value->setToolTip(
+                QString("Reported %1: %2%\nQuota readings are separate from confirmed ping history.")
+                .arg(used ? "used" : "remaining")
+                .arg(used ? metric.value("usedPercent").toDouble() : 100 - metric.value("usedPercent").toDouble(), 0, 'f', 4));
+        }
         m_check->setVisible(!m_authFile.isEmpty());
         m_check->setEnabled(!checking && !m_controller.warmupBusy());
         auto warmup = !m_agyFamily.isEmpty() ? m_controller.antigravityWarmupState(m_agyFamily) :
@@ -260,10 +269,14 @@ public:
             ? "Auto-ping scheduled for " + scheduledAt.toLocalTime().toString("ddd HH:mm")
             : autoEnabled ? "Auto-ping enabled; waiting for a known weekly reset"
                           : "Automatically ping shortly after the known weekly reset");
-        if (!m_agyFamily.isEmpty()) m_autoPing->setToolTip("agy CLI account only · " + m_autoPing->toolTip());
+        if (!m_agyFamily.isEmpty()) m_autoPing->setToolTip("agy CLI account · " +
+            warmup.value(m_agyMorning ? "morningSummary" : "weeklySummary").toString() +
+            "\nQuota is checked before sending; weekly monitoring is hourly.");
         if (m_agyMorning) m_autoPing->setToolTip("agy CLI account · Daily " + warmup.value("morningTime").toString() +
             " local time; targets a reset five hours later. Change the time in Settings. Skips an active session.");
         m_followup->setVisible(m_agyMorning);
+        const auto dailyTime = QTime::fromString(warmup.value("morningTime").toString(), "HH:mm");
+        m_followup->setText("After-reset ping (~" + dailyTime.addSecs(5 * 3600 + 60).toString("HH:mm") + ")");
         m_followup->setChecked(warmup.value("followupEnabled").toBool());
         m_followup->setEnabled(!m_controller.busy() && (warmup.value("followupEnabled").toBool() ||
             (m_agyMorning && autoEnabled && canPing)));
@@ -347,25 +360,22 @@ public:
             }
             if (!scalars.isEmpty()) note += "\n" + scalars.join(" · ");
         }
-        if (autoEnabled) {
-            const auto schedule = m_agyMorning ? "Daily " + warmup.value("morningTime").toString() +
-                " local · reset target ~" + (scheduledAt.isValid() ? scheduledAt.addSecs(5 * 3600).toLocalTime().toString("HH:mm") : QString("unknown")) :
-                warmup.value("pending").toBool() ? QStringLiteral("Auto-ping queued · fresh weekly quota") : scheduledAt.isValid()
-                ? "Auto-ping · " + scheduledAt.toLocalTime().toString("ddd HH:mm") + " · hourly reset monitor"
-                : QStringLiteral("Auto-ping · waiting for weekly reset time · hourly reset monitor");
-            note += QString(note.isEmpty() ? "" : "\n") + (!m_agyFamily.isEmpty() ? "agy · " : "") + schedule;
+        if (!m_agyFamily.isEmpty()) {
+            QStringList lines{warmup.value(m_agyMorning ? "morningSummary" : "weeklySummary").toString()};
+            if (m_agyMorning) lines.append(warmup.value("followupSummary").toString());
+            lines.append(warmup.value("lastPingText").toString());
+            lines.append(warmup.value(m_agyMorning ? "morningDetail" : "weeklyDetail").toString());
+            if (m_agyMorning && warmup.value("followupEnabled").toBool())
+                lines.append(warmup.value("followupDetail").toString());
+            lines.removeAll(QString());
+            if (!lines.isEmpty()) note += "\n" + lines.join("\n");
+        } else if (autoEnabled) {
+            const auto schedule = warmup.value("pending").toBool() ? QStringLiteral("Auto-ping queued · fresh weekly quota") :
+                scheduledAt.isValid() ? "Auto-ping · " + scheduledAt.toLocalTime().toString("ddd HH:mm") + " · hourly reset monitor" :
+                QStringLiteral("Auto-ping · waiting for weekly reset time · hourly reset monitor");
+            note += QString(note.isEmpty() ? "" : "\n") + schedule;
         } else if (warmup.value("paused").toBool()) {
             note += (note.isEmpty() ? "" : "\n") + QStringLiteral("Auto-ping paused");
-        }
-        if (!m_agyFamily.isEmpty() && !warmup.value("status").toString().isEmpty() &&
-            !warmup.value("status").toString().startsWith("Waiting for weekly reset") &&
-            !warmup.value("status").toString().startsWith("Daily ") &&
-            (warmup.value("paused").toBool() || warmup.value("enabled").toBool() || warmup.value("busy").toBool()))
-            note += "\n" + warmup.value("status").toString();
-        if (m_agyMorning && warmup.value("followupEnabled").toBool()) {
-            const auto followup = QDateTime::fromString(warmup.value("followupNextAt").toString(), Qt::ISODate);
-            note += "\n" + (followup.isValid() ? "Follow-up · " + followup.toLocalTime().toString("ddd HH:mm") :
-                warmup.value("paused").toBool() ? QString("Follow-up paused") : warmup.value("followupStatus").toString());
         }
         m_note->setText(note);
         updateNoteHeight();

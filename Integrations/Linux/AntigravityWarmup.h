@@ -59,6 +59,8 @@ private:
         bool followupEnabled = false;
         qint64 morningReset = 0, followupClaimed = 0;
         QString followupStatus{};
+        qint64 lastSuccess = 0;
+        QString lastSuccessKind{};
     };
     enum class Phase { Idle, Version, Help, Bootstrap, Quota, Ping, Verify };
     enum class Operation { Monitor, Manual, Automatic, Morning, Followup };
@@ -100,6 +102,7 @@ private:
     void killChild();
     bool decodeQuota(const QJsonObject &report, QMap<QString, Quota> &quotas) const;
     void observe(const QMap<QString, Quota> &quotas);
+    void addPresentation(QVariantMap &state, const Record &record) const;
     void load();
     bool save();
 };

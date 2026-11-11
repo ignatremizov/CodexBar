@@ -240,3 +240,15 @@ test('unrecognized model names cannot collide with object prototype properties',
     assert.equal(result.breakdowns[0].tokens, 20);
     assert.equal(result.breakdowns[0].cost, null);
 });
+
+
+test('Antigravity percentage text distinguishes a tiny ping from unused quota', () => {
+    assert.equal(usage.quotaPercentText({usedPercent: 0}, 'remaining'), '100%');
+    assert.equal(usage.quotaPercentText({usedPercent: 0.01513957977}, 'remaining'), '>99%');
+    assert.equal(usage.quotaPercentText({usedPercent: 0.01513957977}, 'used'), '<1%');
+    assert.equal(usage.quotaPercentText({usedPercent: 100}, 'remaining'), '0%');
+    assert.equal(usage.quotaPercentText({usedPercent: 99.999}, 'remaining'), '<1%');
+    assert.equal(usage.quotaPercentText({usedPercent: 13.4}, 'remaining'), '87%');
+    assert.equal(usage.quotaPercentText({remaining: 87}, 'remaining'), '87%');
+    assert.equal(usage.quotaPercentText({}, 'remaining'), '—');
+});

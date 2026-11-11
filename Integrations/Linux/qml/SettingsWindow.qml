@@ -284,9 +284,8 @@ ApplicationWindow {
                                     }
                                 }
                                 Label {
-                                    text: (modelData.paused ? "Paused · " : modelData.enabled ? "Auto-ping on · " : "Auto-ping off · ") +
-                                        (modelData.status || "No ping sent") +
-                                        (modelData.enabled && modelData.resetAt ? "\nAfter weekly reset: " + new Date(modelData.resetAt).toLocaleString() : "")
+                                    objectName: "agyWeeklyStatus:" + modelData.family
+                                    text: [modelData.weeklySummary, modelData.lastPingText, modelData.weeklyDetail].filter(Boolean).join("\n")
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8
                                 }
                                 RowLayout {
@@ -320,10 +319,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     visible: modelData.supportsMorning
-                                    text: (modelData.paused && modelData.morningEnabled ? "Daily ping paused · " : "") +
-                                        (modelData.morningStatus || "Daily ping off") +
-                                        (modelData.morningEnabled && !modelData.paused && modelData.morningNextAt ?
-                                            "\nNext daily check: " + new Date(modelData.morningNextAt).toLocaleString() : "")
+                                    text: [modelData.morningSummary, modelData.morningDetail].filter(Boolean).join("\n")
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8
                                 }
                                 RowLayout {
@@ -343,9 +339,7 @@ ApplicationWindow {
                                 }
                                 Label {
                                     visible: modelData.supportsMorning
-                                    text: modelData.paused && modelData.followupEnabled ? "Follow-up paused" :
-                                        modelData.followupNextAt ? "Follow-up: " + new Date(modelData.followupNextAt).toLocaleString() :
-                                        modelData.followupStatus || "Off · requires a confirmed daily warm-up; no five-hour repeat loop"
+                                    text: [modelData.followupSummary, modelData.followupDetail].filter(Boolean).join("\n")
                                     Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8
                                 }
                             }

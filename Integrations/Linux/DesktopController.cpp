@@ -41,7 +41,7 @@ void stop(QProcess &process) {
 }
 
 DesktopController::DesktopController(const QString &cliOverride, QObject *parent) : QObject(parent) {
-    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, resetText:resetText, pace:pace, freshness:freshness, metricText:metricText, metricAutoHidden:metricAutoHidden, orderedMetrics:orderedMetrics, codexPlanStyle:codexPlanStyle");
+    m_usageModel = module(m_engine, ":/Shared/Usage.js", "rows:rows, costs:costs, command:command, summary:summary, resetText:resetText, pace:pace, freshness:freshness, metricText:metricText, metricAutoHidden:metricAutoHidden, orderedMetrics:orderedMetrics, codexPlanStyle:codexPlanStyle, quotaPercentText:quotaPercentText");
     m_noticeModel = module(m_engine, ":/Shared/Notifications.js", "transition:transition, delivered:delivered, summary:summary");
     m_noticeState = m_engine.newObject();
     loadSettings(cliOverride);

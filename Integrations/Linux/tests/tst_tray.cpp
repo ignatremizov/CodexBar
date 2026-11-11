@@ -535,6 +535,7 @@ private slots:
         QVERIFY(argon->findChild<QToolButton *>("ping")->isVisible());
         QVERIFY(argon->findChild<QToolButton *>("ping")->toolTip().contains("gemini-4-argon-low"));
         QVERIFY(!argon->findChild<QCheckBox *>("followup-ping")->isVisible());
+        QVERIFY(argon->findChild<QLabel *>("quota-note")->text().contains("Weekly auto: off"));
         TrayMenu menu(*fixture.controller);
         menu.syncNow();
         int argonLabels = 0, sharedLabels = 0;
@@ -549,6 +550,16 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
         popup.syncNow(); QTest::qWait(60);
         QCOMPARE(argon->property("quotaRemaining").toInt(), 100);
+        QVERIFY(title->height() >= title->fontMetrics().boundingRect(
+            QRect(0, 0, title->width(), 10000), Qt::TextWordWrap, title->text()).height());
+
+        fixture.write("control.json", R"({"argon":true,"argonRemaining":99.9849})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        popup.syncNow(); QTest::qWait(60);
+        auto *amount = argon->findChild<QLabel *>("quota-value"); QVERIFY(amount);
+        QCOMPARE(amount->text(), QString(">99%"));
+        QVERIFY(amount->toolTip().contains("99.9849%"));
         QVERIFY(title->height() >= title->fontMetrics().boundingRect(
             QRect(0, 0, title->width(), 10000), Qt::TextWordWrap, title->text()).height());
         const auto preview = qEnvironmentVariable("CODEXBAR_ARGON_PREVIEW");
@@ -777,7 +788,7 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
                 QVERIFY(check->isVisible()); QVERIFY(check->isChecked()); QVERIFY(ping->isVisible());
                 QVERIFY(check->toolTip().contains("agy CLI account"));
                 auto *note = tile->findChild<QLabel *>("quota-note"); QVERIFY(note);
-                QVERIFY(note->text().contains("agy · Auto-ping"));
+                QVERIFY(note->text().contains("Weekly auto: on"));
                 QVERIFY2(note->height() >= note->heightForWidth(note->width()), qPrintable(note->text()));
                 QVERIFY(note->geometry().bottom() < tile->height());
                 for (auto *bar : tile->findChildren<QProgressBar *>())
@@ -790,7 +801,7 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
                 QVERIFY(check->toolTip().contains("Daily 06:30 local"));
                 if (name.endsWith("-gemini-5h")) geminiMorning = check;
                 auto *note = tile->findChild<QLabel *>("quota-note"); QVERIFY(note);
-                QVERIFY(note->text().contains("Daily 06:30 local · reset target ~11:30"));
+                QVERIFY(note->text().contains("Next morning ping:") && note->text().contains("06:30 local"));
                 QVERIFY2(note->height() >= note->heightForWidth(note->width()), qPrintable(note->text()));
                 QVERIFY(note->geometry().bottom() < tile->height());
                 QVERIFY(note->geometry().bottom() < followup->geometry().top());
@@ -886,6 +897,8 @@ print(json.dumps({'status':'SUCCESS','num_turns':0,'command':{'name':'usage','da
         auto *model = findControl("agyArgonModel");
         QVERIFY(pool && morning && followup && model);
         QVERIFY(pool->isVisible()); QVERIFY(!morning->isVisible()); QVERIFY(!followup->isVisible());
+        auto *weeklyStatus = findControl("agyWeeklyStatus:gemini-argon"); QVERIFY(weeklyStatus);
+        QVERIFY(weeklyStatus->property("text").toString().startsWith("Weekly auto: off"));
         QVERIFY(findControl("agyMorning:gemini")->isVisible());
         QCOMPARE(model->property("text").toString(), QString("gemini-4-argon-low"));
         model->setProperty("text", "gemini-4-argon-medium");

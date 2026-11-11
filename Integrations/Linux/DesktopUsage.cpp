@@ -143,6 +143,9 @@ QVariantList DesktopController::targetRows(const UsageTarget &target) const {
                 metric["visible"] = metricVisible(row.value("provider").toString(), metric.value("key").toString()) &&
                     !call(m_usageModel, "metricAutoHidden", {row.value("provider").toString(), m_engine.toScriptValue(metric)}).toBool();
                 if (QString(field) == "windows") {
+                    if (target.provider == "antigravity")
+                        metric["displayPercentText"] = call(m_usageModel, "quotaPercentText", {
+                            m_engine.toScriptValue(metric), m_settings.value("quotaDisplay").toString()}).toString();
                     metric["paceInfo"] = call(m_usageModel, "pace", {m_engine.toScriptValue(metric),
                         double(QDateTime::currentMSecsSinceEpoch())}).toVariant();
                 } else metric["displayValue"] = call(m_usageModel, "metricText", {m_engine.toScriptValue(metric)}).toString();
