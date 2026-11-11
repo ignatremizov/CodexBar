@@ -669,8 +669,22 @@ stale after agy starts using the keyring. Locked, ambiguous, invalid, and unread
 keyring entries fail closed rather than falling back to a possibly different login.
 The lookup has a one-second total budget, never unlocks/prompts/writes, and caches
 UI projections for 30 seconds. Execution and consent boundaries reread the source.
-Updating the selected credential, explicit executable, or model invalidates existing
-consent until Auto is re-enabled.
+A changed credential is verified against Google's immutable account subject before
+any quota-consuming operation. The same account keeps its schedules, occurrence
+claims, confirmed-ping history, and existing failure pauses. A different account,
+authentication method, executable, or ping model still requires confirmation.
+Identity verification is asynchronous, bounded to ten seconds, and uses Google's
+fixed HTTPS UserInfo endpoint with the private profile's access token. It rejects
+redirects and malformed/oversized responses, does not use email as identity, and
+stores only a context-bound hash of the verified subject. No raw subject, email,
+access token, refresh token, or provider error is persisted. Failed identity reads
+retry read-only; they cannot send a ping or clear an uncertain-attempt pause.
+
+Legacy schedules have only a credential fingerprint. They gain an account guard
+when that original credential still matches; after an already-changed credential,
+they require one explicit confirmation rather than guessing their former account.
+Confirm the desired weekly/daily/follow-up selections once for that native sign-in.
+Subsequent same-account credential renewals are verified without re-toggling them.
 
 The default `agy` selector prefers `~/.local/bin/agy` when installed. A PATH shim
 such as `~/bin/agy` that execs `$HOME/.local/bin/agy` breaks under a temporary HOME.
@@ -728,10 +742,22 @@ uncertain result, failed verification, or interrupted attempt pauses automatic
 sending rather than repeating it. Schedules survive restart, but CodexBar must be
 running to execute them. Disabling Auto cancels future monitoring/sends for that pool.
 
-State is stored in `~/.config/codexbar/antigravity-warmup.json`, with a hashed
-credential-selection guard and no raw credentials. A changed refresh credential
-conservatively requires re-consent, even when it may belong to the same account.
-Do not treat this guard as a billing-account identity.
+State is stored in `~/.config/codexbar/antigravity-warmup.json`, with a credential
+fingerprint plus a hashed Google-verified account guard and no raw credentials.
+The fingerprint detects renewal; the account guard decides whether the existing
+consent still applies. This execution/account guard is not a billing-account key
+for assigning spending or rollout history. The immutable `sub` identity contract
+and UserInfo endpoint are documented in Google's OpenID Connect reference.
+
+Identity regressions run independently with:
+
+```sh
+mkdir -p .local/antigravity-identity-tests
+(cd .local/antigravity-identity-tests && qmake6 ../../Integrations/Linux/tests/antigravity-identity.pro && make -j4 && ./tst_antigravity_identity)
+```
+
+The identity transport tests stub Qt's network manager; scheduler and GUI tests
+inject account lookups. None use real credentials or contact Google.
 
 Regression tests use synthetic credentials and fake agy processes:
 

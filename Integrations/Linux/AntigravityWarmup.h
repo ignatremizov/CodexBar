@@ -1,6 +1,7 @@
 #pragma once
 
 #include "AntigravityCredentials.h"
+#include "AntigravityAccountIdentity.h"
 #include <QElapsedTimer>
 
 #include <QJsonObject>
@@ -23,7 +24,8 @@ public:
     using Clock = std::function<qint64()>;
     using TimeZoneSource = std::function<QTimeZone()>;
     using CredentialReader = std::function<AntigravityCredentialResult(const QString &)>;
-    AntigravityWarmup(QString home, QString statePath, QObject *parent = nullptr, Clock clock = {}, TimeZoneSource zone = {}, CredentialReader reader = {});
+    using AccountLookup = std::function<void(const QString &, AntigravityAccountCallback)>;
+    AntigravityWarmup(QString home, QString statePath, QObject *parent = nullptr, Clock clock = {}, TimeZoneSource zone = {}, CredentialReader reader = {}, AccountLookup lookup = {});
     ~AntigravityWarmup() override;
     void configure(const QString &cli, const QString &geminiModel, const QString &thirdPartyModel,
                    const QString &argonModel = QStringLiteral("gemini-4-argon-low"));
@@ -61,8 +63,9 @@ private:
         QString followupStatus{};
         qint64 lastSuccess = 0;
         QString lastSuccessKind{};
+        QString accountKey{};
     };
-    enum class Phase { Idle, Version, Help, Bootstrap, Quota, Ping, Verify };
+    enum class Phase { Idle, Version, Help, Bootstrap, Identity, Quota, Ping, Verify };
     enum class Operation { Monitor, Manual, Automatic, Morning, Followup };
     QString m_home, m_path, m_cli = "agy", m_family, m_binding;
     QMap<QString, QString> m_models;
@@ -70,6 +73,9 @@ private:
     Clock m_now;
     TimeZoneSource m_zone;
     CredentialReader m_readCredentials;
+    AccountLookup m_accountLookup;
+    QString m_verifiedBinding, m_verifiedAccount, m_profileAccessToken;
+    quint64 m_identitySequence = 0;
     mutable AntigravityCredentialResult m_credentials;
     mutable QElapsedTimer m_credentialsAge;
     Phase m_phase = Phase::Idle;
@@ -86,6 +92,11 @@ private:
     QString binding() const;
     QString bindingForExecutable(const QString &path) const;
     bool sameBinding() const;
+    bool canVerifyAccount(const QString &family) const;
+    bool acceptsAccount(const QString &family) const;
+    static QStringList quotaArguments(const QString &model = {});
+    void verifyAccount();
+    void accountVerified(const QString &subject, const QString &error);
     QDateTime morningTarget(const Record &record, const QDate &date) const;
     QDateTime nextMorning(const Record &record) const;
     bool checkMorningDue(const QString &family);

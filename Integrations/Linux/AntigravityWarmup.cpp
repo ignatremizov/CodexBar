@@ -102,8 +102,8 @@ QString AntigravityWarmup::binding() const { return bindingForExecutable(m_cli);
 QString AntigravityWarmup::bindingForExecutable(const QString &path) const {
     const auto root = credentials();
     if (root.isEmpty()) return {};
-    // Credential-selection guard, not a billing/account ID. Access-token renewal
-    // is harmless; a replaced refresh credential or executable needs fresh consent.
+    // Detect credential/context changes. This fingerprint is NOT an account ID:
+    // renewals are accepted only after matching the stored Google-verified subject.
     const QJsonArray values{"agy-warmup-v1", m_home, QFileInfo(path).absoluteFilePath(),
         root["auth_method"], root["token"].toObject()["refresh_token"]};
     return UsageSnapshotStore::digest(QJsonDocument(values).toJson(QJsonDocument::Compact));
@@ -117,7 +117,12 @@ bool AntigravityWarmup::sameBinding() const {
 QVariantMap AntigravityWarmup::state(const QString &family) const {
     const auto r = m_records.value(family);
     const auto current = binding();
-    const bool mismatch = !r.binding.isEmpty() && (current != r.binding || m_models.value(family) != r.model);
+    const bool credentialMismatch = !r.binding.isEmpty() && current != r.binding;
+    const bool modelMismatch = !r.binding.isEmpty() && m_models.value(family) != r.model;
+    const bool accountMismatch = !r.accountKey.isEmpty() && current == m_verifiedBinding &&
+        r.accountKey != m_verifiedAccount;
+    const bool mismatch = credentialMismatch || modelMismatch || accountMismatch;
+    const bool verifying = credentialMismatch && canVerifyAccount(family);
     const bool paused = r.paused || mismatch || m_blocked;
     const bool available = !current.isEmpty() && families().contains(family) && !m_blocked;
     const auto at = r.reset > 0 ? QDateTime::fromSecsSinceEpoch(r.reset + grace).toUTC().toString(Qt::ISODate) : QString();
@@ -135,7 +140,12 @@ QVariantMap AntigravityWarmup::state(const QString &family) const {
         {"followupNextAt", !paused && followup.isValid() && m_now() < followup.toSecsSinceEpoch() + 600 ?
             followup.toString(Qt::ISODate) : QString()},
         {"status", m_blocked ? "Warm-up state unavailable; no pings will be sent" : current.isEmpty() ?
-            m_credentials.error : mismatch ? "agy credentials or model changed; re-enable to confirm" : r.status}};
+            m_credentials.error : modelMismatch ? "agy ping model changed; re-enable to confirm" :
+            verifying ? (r.status.startsWith("Cannot verify agy account") ? r.status :
+                "Sign-in refreshed; verifying the same agy account before resuming") :
+            (credentialMismatch || accountMismatch) ? (r.accountKey.isEmpty() ?
+                "Sign-in changed; confirm once to upgrade this saved schedule's account guard" :
+                "agy account or executable changed; re-enable to confirm") : r.status}};
     addPresentation(result, r);
     if (mismatch) { result["lastPingText"] = QString(); result["lastSuccessAt"] = 0; }
     return result;
@@ -160,13 +170,23 @@ bool AntigravityWarmup::monitor() {
     bool enabled = false;
     for (const auto &family : families()) {
         const auto s = state(family);
-        enabled |= s["enabled"].toBool() && !s["paused"].toBool();
+        enabled |= s["enabled"].toBool() && (!s["paused"].toBool() || canVerifyAccount(family));
     }
     return enabled && start(Operation::Monitor, {});
 }
 
 void AntigravityWarmup::checkDue() {
     if (busy() || m_blocked) return;
+    // Verify rotated credentials read-only, including daily-only schedules.
+    // Do not wait until a send deadline or require re-enabling the same account.
+    if (m_now() >= m_nextMonitor) {
+        for (const auto &family : families()) {
+            const auto &r = m_records.value(family);
+            if ((r.enabled || r.morningEnabled) && r.binding != binding() && canVerifyAccount(family)) {
+                start(Operation::Monitor, {}); return;
+            }
+        }
+    }
     // Daily schedules win a simultaneous weekly deadline: one model request
     // starts both windows, and its verification updates the weekly baseline.
     for (const auto &family : families()) if (checkMorningDue(family)) return;
@@ -174,7 +194,7 @@ void AntigravityWarmup::checkDue() {
     for (const auto &family : families()) {
         auto &r = m_records[family];
         if (!r.enabled || r.paused || !r.reset || r.claimed == r.reset || m_now() < m_nextMonitor) continue;
-        if (state(family)["paused"].toBool()) continue;
+        if (state(family)["paused"].toBool() && !canVerifyAccount(family)) continue;
         if (r.pending || m_now() >= r.reset + grace) { start(Operation::Automatic, family); return; }
     }
 }
@@ -182,7 +202,7 @@ void AntigravityWarmup::checkDue() {
 void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas) {
     for (const auto &family : families()) {
         auto &r = m_records[family];
-        if (!r.enabled || r.paused || r.binding != m_binding) continue;
+        if (!r.enabled || r.paused || !acceptsAccount(family)) continue;
         if (!quotas.contains(family)) {
             r.status = supportsMorning(family) ? "Weekly or five-hour quota unavailable; no ping scheduled from this check" :
                 "Argon weekly quota unavailable; no ping scheduled from this check";
@@ -260,6 +280,13 @@ void AntigravityWarmup::load() {
             v["enabled"].toBool(), v["paused"].toBool(), v["pending"].toBool(),
             qint64(v["reset"].toDouble()), qint64(v["claimed"].toDouble()), qint64(v["attempted"].toDouble()),
             qint64(v["checked"].toDouble()), n};
+        if (v.contains("accountKey")) {
+            if (!v["accountKey"].isString() ||
+                !QRegularExpression("^[0-9a-f]{64}$").match(v["accountKey"].toString()).hasMatch()) {
+                m_blocked = true; m_records.clear(); return;
+            }
+            r.accountKey = v["accountKey"].toString();
+        }
         if (v.contains("lastSuccess")) {
             const auto success = v["lastSuccess"].toObject();
             const auto kind = success["kind"].toString();
@@ -328,6 +355,9 @@ bool AntigravityWarmup::save() {
                 {"handledDate", r.morningHandledDate}, {"status", r.morningStatus}, {"sessionReset", double(r.sessionReset)}}},
             {"followup", QJsonObject{{"enabled", r.followupEnabled}, {"morningReset", double(r.morningReset)},
                 {"claimedReset", double(r.followupClaimed)}, {"status", r.followupStatus}}}};
+        if (!r.accountKey.isEmpty()) {
+            auto record = records[it.key()].toObject(); record["accountKey"] = r.accountKey; records[it.key()] = record;
+        }
         if (r.lastSuccess > 0) {
             auto record = records[it.key()].toObject();
             record["lastSuccess"] = QJsonObject{{"at", double(r.lastSuccess)}, {"kind", r.lastSuccessKind}};

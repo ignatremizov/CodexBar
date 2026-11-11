@@ -28,7 +28,7 @@ bool AntigravityWarmup::setFollowupEnabled(const QString &family, bool enabled) 
 bool AntigravityWarmup::checkFollowupDue(const QString &family) {
     if (!supportsMorning(family)) return false;
     auto &r = m_records[family];
-    if (state(family)["paused"].toBool()) return false;
+    if (state(family)["paused"].toBool() && !canVerifyAccount(family)) return false;
     const auto target = followupTarget(r);
     if (!target.isValid() || m_now() < target.toSecsSinceEpoch()) return false;
     if (m_now() >= target.toSecsSinceEpoch() + catchupSeconds) {

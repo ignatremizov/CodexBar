@@ -107,7 +107,7 @@ if provider=='fireworks':
 print(json.dumps([{'provider':provider,'usage':usage}]))
 )PY");
         QFile::setPermissions(root.filePath("fake-cli"), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
-        controller = std::make_unique<DesktopController>(root.filePath("fake-cli"));
+        controller = std::make_unique<DesktopController>(root.filePath("fake-cli"), nullptr, [](const QString &, AntigravityAccountCallback callback) { callback("fixture-google-subject", {}); });
     }
     void write(const QString &path, const QByteArray &data) {
         QFile file(root.filePath(path));

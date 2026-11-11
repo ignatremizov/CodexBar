@@ -16,6 +16,7 @@ public:
     qint64 now = 2000000000;
     QTimeZone zone{"Asia/Nicosia"};
     AntigravityWarmup::CredentialReader credentialReader;
+    AntigravityWarmup::AccountLookup accountLookup;
     std::unique_ptr<AntigravityWarmup> warmup;
     AgyFixture() {
         QDir().mkpath(root.filePath("native/.gemini/antigravity-cli"));
@@ -61,7 +62,9 @@ if kind=='quota' and model and c.get('modelError'):
 if kind=='bootstrap' and c.get('renew'):
  p=pathlib.Path(os.environ['HOME'])/'.gemini/antigravity-cli/antigravity-oauth-token'
  cred=json.loads(p.read_text());cred['token']['expiry']=datetime.datetime.fromtimestamp(int((root/'clock').read_text())+3600,datetime.timezone.utc).isoformat()
- cred['token']['access_token']='renewed-fixture-access';p.write_text(json.dumps(cred))
+ cred['token']['access_token']='renewed-fixture-access'
+ if c.get('rotateDuringRenew'):cred['token']['refresh_token']=c['rotateDuringRenew']
+ p.write_text(json.dumps(cred))
 if c.get('overflow') and kind=='quota': print('x'*1100000); sys.exit(0)
 if c.get('delayKind')==kind: time.sleep(c.get('delay',.25))
 if c.get('failKind')==kind:
@@ -118,7 +121,11 @@ print(json.dumps(report))
     void recreate() {
         write("clock", QByteArray::number(now)); warmup.reset();
         warmup = std::make_unique<AntigravityWarmup>(root.filePath("native"), root.filePath("state.json"), nullptr,
-            [this] { return now; }, [this] { return zone; }, credentialReader);
+            [this] { return now; }, [this] { return zone; }, credentialReader,
+            accountLookup ? accountLookup : AntigravityWarmup::AccountLookup([this](const QString &, AntigravityAccountCallback callback) {
+                const auto c = QJsonDocument::fromJson(read("control")).object();
+                callback(c["accountSubject"].toString("fixture-google-subject"), c["identityError"].toString());
+            }));
         warmup->configure(root.filePath("fake-agy"), "gemini-fixture", "claude-fixture");
     }
     void advance(qint64 seconds) { now += seconds; write("clock", QByteArray::number(now)); auth(); }
@@ -144,6 +151,141 @@ print(json.dumps(report))
 class AntigravityWarmupTests : public QObject {
     Q_OBJECT
 private slots:
+
+    void verifiedSameAccountRotationRetainsAllScheduleClaimsAndHistory() {
+        AgyFixture f; f.prepareFollowup();
+        for (const auto &family : AntigravityWarmup::families()) QVERIFY(f.warmup->setEnabled(family, true));
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1);
+        const auto before = QJsonDocument::fromJson(f.read("state.json"))["families"].toObject();
+        QVERIFY(!before["gemini"].toObject()["accountKey"].toString().isEmpty());
+        f.auth("rotated-same-google-account");
+        QVERIFY(f.warmup->state("gemini")["status"].toString().contains("verifying the same"));
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto after = QJsonDocument::fromJson(f.read("state.json"))["families"].toObject();
+        for (const auto &family : AntigravityWarmup::families()) {
+            const auto a = before[family].toObject(), b = after[family].toObject();
+            QVERIFY(a["binding"] != b["binding"]);
+            for (const auto &key : {"accountKey", "enabled", "paused", "model", "attempted", "claimed", "morning", "followup", "lastSuccess"})
+                QCOMPARE(a[key], b[key]);
+            QVERIFY(!f.warmup->state(family)["paused"].toBool());
+        }
+        QCOMPARE(f.pings(), 1);
+        QVERIFY(!f.read("state.json").contains("fixture-google-subject"));
+        QVERIFY(!f.read("state.json").contains("rotated-same-google-account"));
+        f.recreate(); QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"].toLongLong(), f.now * 1000);
+    }
+
+    void verifiedDifferentAccountCannotInheritSchedules() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto before = QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"];
+        f.auth("another-refresh"); f.control({{"accountSubject", "different-google-subject"}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini")["paused"].toBool());
+        QVERIFY(f.warmup->state("gemini")["status"].toString().contains("account or executable changed"));
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"], before);
+        QVERIFY(!f.warmup->monitor()); f.warmup->checkDue(); QVERIFY(!f.warmup->busy());
+        QCOMPARE(f.pings(), 0);
+    }
+
+    void identityOutageRetriesReadOnlyAndDoesNotLoseConsent() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setMorningEnabled("gemini", true));
+        QVERIFY(f.warmup->ping("gemini")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto prior = f.warmup->state("gemini")["lastSuccessAt"];
+        f.auth("renewed-refresh"); f.control({{"identityError", "PRIVATE-IDENTITY-DIAGNOSTIC"}});
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini")["status"].toString().contains("Cannot verify"));
+        QVERIFY(!f.read("state.json").contains("PRIVATE-IDENTITY-DIAGNOSTIC"));
+        QVERIFY(!QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"]["paused"].toBool());
+        f.advance(301); f.auth("renewed-refresh"); f.control({});
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        QCOMPARE(f.warmup->state("gemini")["lastSuccessAt"], prior);
+        QCOMPARE(f.pings(), 1); QVERIFY(f.warmup->state("gemini")["morningEnabled"].toBool());
+    }
+
+    void identityRefreshCannotUnpauseAnUncertainPing() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->setEnabled("third-party", true));
+        f.control({{"failKind", "ping"}});
+        QVERIFY(f.warmup->ping("gemini")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto before = f.warmup->state("gemini")["status"];
+        QVERIFY(f.warmup->state("gemini")["paused"].toBool());
+        f.auth("renewed-refresh"); f.control({});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini")["paused"].toBool());
+        QCOMPARE(f.warmup->state("gemini")["status"], before);
+        QVERIFY(!f.warmup->state("third-party")["paused"].toBool());
+        QCOMPARE(f.pings(), 0);
+    }
+
+    void legacyTokenOnlyGuardNeverGuessesAnAccountAfterRotation() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true));
+        QVERIFY(!QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"].toObject().contains("accountKey"));
+        f.auth("replacement-refresh");
+        QVERIFY(!f.warmup->monitor());
+        QVERIFY(f.warmup->state("gemini")["status"].toString().contains("confirm once"));
+        QVERIFY(f.warmup->setEnabled("gemini", true));
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        QVERIFY(!QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"]["accountKey"].toString().isEmpty());
+        QCOMPARE(f.pings(), 0);
+    }
+
+    void nativeReadOnlyRenewalMayRotateTheCredentialButNotTheAccount_data() {
+        QTest::addColumn<bool>("sameAccount");
+        QTest::newRow("same-account") << true;
+        QTest::newRow("different-account") << false;
+    }
+    void nativeReadOnlyRenewalMayRotateTheCredentialButNotTheAccount() {
+        QFETCH(bool, sameAccount); AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto before = QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"].toObject();
+        f.auth("fixture-refresh", "expiring-access", 20);
+        f.control({{"renew", true}, {"rotateDuringRenew", "native-rotated-refresh"},
+            {"accountSubject", sameAccount ? "fixture-google-subject" : "different-google-subject"}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto after = QJsonDocument::fromJson(f.read("state.json"))["families"]["gemini"].toObject();
+        QCOMPARE(after["accountKey"], before["accountKey"]);
+        QCOMPARE(after["binding"] == before["binding"], !sameAccount);
+        QCOMPARE(f.warmup->state("gemini")["paused"].toBool(), !sameAccount);
+        QCOMPARE(f.pings(), 0);
+        const auto calls = f.calls();
+        QVERIFY(std::any_of(calls.cbegin(), calls.cend(), [](const QJsonObject &v) { return v["kind"] == "bootstrap"; }));
+    }
+
+    void staleIdentityResponseCannotAuthorizeALaterOperation() {
+        AgyFixture f; QList<AntigravityAccountCallback> callbacks;
+        f.accountLookup = [&](const QString &, AntigravityAccountCallback callback) { callbacks.append(std::move(callback)); };
+        f.recreate(); QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->monitor());
+        QTRY_COMPARE_WITH_TIMEOUT(callbacks.size(), 1, 3000);
+        f.auth("replaced-during-identity"); callbacks[0]("first-subject", {});
+        QVERIFY(!f.warmup->busy());
+        QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->monitor());
+        QTRY_COMPARE_WITH_TIMEOUT(callbacks.size(), 2, 3000);
+        callbacks[0]("stale-subject", {}); QVERIFY(f.warmup->busy());
+        callbacks[1]("current-subject", {});
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        const auto before = f.read("state.json");
+        f.warmup.reset(); callbacks[1]("late-subject", {});
+        QCOMPARE(f.read("state.json"), before); QCOMPARE(f.pings(), 0);
+    }
+
+    void malformedAccountKeyFailsClosed() {
+        AgyFixture f; QVERIFY(f.warmup->setEnabled("gemini", true));
+        auto root = QJsonDocument::fromJson(f.read("state.json")).object();
+        auto families = root["families"].toObject(), record = families["gemini"].toObject();
+        record["accountKey"] = "not-a-subject-hash"; families["gemini"] = record; root["families"] = families;
+        f.write("state.json", QJsonDocument(root).toJson()); f.recreate();
+        QVERIFY(!f.warmup->monitor()); QVERIFY(!f.warmup->ping("gemini"));
+        QCOMPARE(f.pings(), 0);
+    }
 
     void schedulePresentationSeparatesOptInsEstimatesAndVerifiedPings() {
         AgyFixture f; f.localTime(QDate(2026, 11, 9), QTime(6, 29));
@@ -261,7 +403,6 @@ private slots:
         QCOMPARE(f.warmup->state("gemini-argon")["weeklySummary"].toString(), QString("Weekly auto: off"));
         QCOMPARE(f.pings(), 0);
     }
-
 
     void argonUsesOnlyItsWeeklyPoolAndNeverEnablesDailyPings() {
         AgyFixture f;
@@ -1010,11 +1151,14 @@ private slots:
         AgyFixture f; f.prepareFollowup();
         f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
         f.advance(18060); f.auth("replacement");
-        const auto calls = f.calls().size(); f.warmup->checkDue(); QCOMPARE(f.calls().size(), calls);
+        f.control({{"accountSubject", "different-account"}});
+        const auto calls = f.calls().size(); f.warmup->checkDue();
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); QCOMPARE(f.calls().size(), calls);
         QVERIFY(!f.warmup->setFollowupEnabled("gemini", true));
-        f.auth();
+        f.auth(); f.control({});
         QVERIFY(QFile::remove(f.root.filePath("state.json"))); QVERIFY(QDir().mkdir(f.root.filePath("state.json")));
-        f.warmup->checkDue(); QCOMPARE(f.calls().size(), calls); QCOMPARE(f.pings(), 1);
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.calls().size(), calls); QCOMPARE(f.pings(), 1);
         QVERIFY(f.warmup->state("gemini")["paused"].toBool());
     }
     void interruptedFollowupDoesNotReplayOrArmAThirdPing() {

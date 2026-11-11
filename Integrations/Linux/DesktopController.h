@@ -41,7 +41,7 @@ class DesktopController : public QObject {
     Q_PROPERTY(bool warmupBusy READ warmupBusy NOTIFY changed)
 
 public:
-    explicit DesktopController(const QString &cliOverride, QObject *parent = nullptr);
+    explicit DesktopController(const QString &cliOverride, QObject *parent = nullptr, AntigravityWarmup::AccountLookup accountLookup = {});
     ~DesktopController() override;
     bool listen(const QString &socket);
     QVariantList providers() const { return m_providers; }

@@ -6,12 +6,12 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QProcessEnvironment>
+#include <QNetworkAccessManager>
 #include <QRegularExpression>
 #include <csignal>
 #include <unistd.h>
 
-namespace {
-QStringList quotaArguments(const QString &model = {}) {
+QStringList AntigravityWarmup::quotaArguments(const QString &model) {
     QStringList args{"-p", "/usage", "--output-format", "json", "--print-timeout", "60s"};
     // Validate the exact model in the read-only preflight, before claiming a
     // model request. Never disable slash commands here: /usage would become
@@ -19,6 +19,7 @@ QStringList quotaArguments(const QString &model = {}) {
     if (!model.isEmpty()) args << "--model" << model;
     return args;
 }
+namespace {
 bool writePrivate(const QString &path, const QJsonObject &object) {
     QFile file(path);
     const auto data = QJsonDocument(object).toJson(QJsonDocument::Compact);
@@ -27,14 +28,24 @@ bool writePrivate(const QString &path, const QJsonObject &object) {
 }
 }
 
-AntigravityWarmup::AntigravityWarmup(QString home, QString statePath, QObject *parent, Clock clock, TimeZoneSource zone, CredentialReader reader)
+AntigravityWarmup::AntigravityWarmup(QString home, QString statePath, QObject *parent, Clock clock, TimeZoneSource zone, CredentialReader reader, AccountLookup lookup)
     : QObject(parent), m_home(QDir(home).absolutePath()), m_path(std::move(statePath)),
       m_now(clock ? std::move(clock) : Clock([] { return QDateTime::currentSecsSinceEpoch(); })),
       m_zone(zone ? std::move(zone) : TimeZoneSource([] { return QTimeZone::systemTimeZone(); })),
       m_readCredentials(reader ? std::move(reader) : CredentialReader(readAntigravityCredentials)) {
+    if (lookup) m_accountLookup = std::move(lookup);
+    else {
+        auto *network = new QNetworkAccessManager(this);
+        m_accountLookup = [this, network](const QString &token, AntigravityAccountCallback callback) {
+            requestAntigravityAccount(*network, this, token, std::move(callback));
+        };
+    }
     load();
     m_deadline.setSingleShot(true);
-    connect(&m_deadline, &QTimer::timeout, this, [this] { m_ioFailure = true; killChild(); });
+    connect(&m_deadline, &QTimer::timeout, this, [this] {
+        if (m_phase == Phase::Identity) { finish("agy account verification timed out; no ping sent", false); return; }
+        m_ioFailure = true; killChild();
+    });
     connect(&m_child, &QProcess::started, this, [this] { m_pid = m_child.processId(); });
     connect(&m_child, &QProcess::readyReadStandardOutput, this, [this] {
         const auto chunk = m_child.readAllStandardOutput(); m_bytes += chunk.size();
@@ -69,7 +80,7 @@ bool AntigravityWarmup::start(Operation operation, const QString &family) {
     const auto current = binding();
     if (current.isEmpty()) return false;
     if ((operation == Operation::Automatic || operation == Operation::Morning || operation == Operation::Followup) &&
-        state(family)["paused"].toBool()) return false;
+        state(family)["paused"].toBool() && !canVerifyAccount(family)) return false;
     if (operation != Operation::Monitor) {
         const auto model = m_models.value(family);
         if (!modelMatchesFamily(family, model)) {
@@ -77,8 +88,9 @@ bool AntigravityWarmup::start(Operation operation, const QString &family) {
             emit changed(); return false;
         }
         auto &r = m_records[family];
-        if (operation == Operation::Manual && (r.binding != current || r.model != model)) r = Record{};
-        r.binding = current; r.model = model;
+        if (operation == Operation::Manual && (r.binding != current || r.model != model) && !canVerifyAccount(family))
+            r = Record{};
+        if (r.binding.isEmpty()) { r.binding = current; r.model = model; }
         // A manual ping cannot be repeated by a rapid double-click.
         if (r.attempted > 0 && m_now() - r.attempted < 60) return false;
     }
@@ -115,6 +127,7 @@ bool AntigravityWarmup::preparePrivateProfile() {
     const auto token = source["token"].toObject();
     const auto expires = QDateTime::fromString(token["expiry"].toString(), Qt::ISODate);
     if (!sameBinding() || !expires.isValid() || expires.toSecsSinceEpoch() <= m_now() + 240) return false;
+    m_profileAccessToken = token["access_token"].toString();
     const auto root = m_work->path();
     for (const auto &dir : {"home/.gemini/antigravity-cli", "home/.gemini/config", "config", "data", "state", "cache", "runtime", "tmp"})
         if (!QDir().mkpath(root + "/" + dir)) return false;
@@ -176,7 +189,17 @@ void AntigravityWarmup::killChild() {
 void AntigravityWarmup::completed(bool failed) {
     if (!busy()) return;
     m_deadline.stop(); m_output.append(m_child.readAllStandardOutput());
-    if (!sameBinding()) { finish("agy credentials changed during check; auto-ping paused", true); return; }
+    if (!sameBinding()) {
+        // Native read-only credential renewal may rotate its refresh credential.
+        // Reverify the resulting account before using the new private profile.
+        if (m_phase == Phase::Bootstrap && !binding().isEmpty()) m_binding = binding();
+        else {
+            const bool sent = m_phase == Phase::Ping || m_phase == Phase::Verify;
+            finish(sent ? "agy sign-in changed during a ping; check before re-enabling" :
+                "agy sign-in changed during quota check; account will be verified again", sent);
+            return;
+        }
+    }
     const auto report = m_output.size() <= 1024 * 1024 ? QJsonDocument::fromJson(m_output).object() : QJsonObject{};
     if (failed || m_output.size() > 1024 * 1024 || report["status"] == "ERROR") {
         const bool sent = m_phase == Phase::Ping || m_phase == Phase::Verify;
@@ -214,7 +237,7 @@ void AntigravityWarmup::completed(bool failed) {
         const auto expiry = QDateTime::fromString(credentials()["token"].toObject()["expiry"].toString(), Qt::ISODate);
         if (expiry.isValid() && expiry.toSecsSinceEpoch() > m_now() + 240) {
             if (!preparePrivateProfile()) { finish("Cannot prepare isolated agy credentials; nothing sent", false); return; }
-            run(Phase::Quota, quotaArguments(m_models.value(m_family)), true); return;
+            verifyAccount(); return;
         }
         // Only ask native agy to refresh credentials when necessary. Ordinary
         // checks do not load the user's hooks, statusline, or project settings.
@@ -225,7 +248,7 @@ void AntigravityWarmup::completed(bool failed) {
             report["num_turns"].toDouble(-1) != 0 || report.contains("error") || !preparePrivateProfile()) {
             finish("Fresh native agy sign-in required; no ping sent", false); return;
         }
-        run(Phase::Quota, quotaArguments(m_models.value(m_family)), true); return;
+        verifyAccount(); return;
     }
     if (m_phase == Phase::Ping) {
         if (report["status"] != "SUCCESS" || report["num_turns"].toDouble(-1) != 1 ||
@@ -306,13 +329,15 @@ void AntigravityWarmup::completed(bool failed) {
 }
 
 void AntigravityWarmup::finish(const QString &status, bool pause) {
+    ++m_identitySequence;
     m_deadline.stop();
     for (const auto &family : families()) {
         if (!m_family.isEmpty() && m_family != family) continue;
         auto &r = m_records[family];
         // The shared monitor is not a retry for paused or mismatched pools.
         // Retain their original failure/uncertainty reason and consent state.
-        if (m_family.isEmpty() && (!r.enabled || state(family)["paused"].toBool())) continue;
+        if (m_family.isEmpty() && ((!r.enabled && !r.morningEnabled) || r.paused ||
+                (state(family)["paused"].toBool() && !canVerifyAccount(family)))) continue;
         if (!status.isEmpty()) {
             if (m_operation == Operation::Morning) r.morningStatus = status;
             else if (m_operation == Operation::Followup) r.followupStatus = status;
@@ -326,6 +351,6 @@ void AntigravityWarmup::finish(const QString &status, bool pause) {
     if (!pause && !status.isEmpty() && m_phase != Phase::Verify && m_phase != Phase::Ping)
         m_nextMonitor = m_now() + 300;
     m_phase = Phase::Idle;
-    m_work.reset(); m_output.clear(); m_help.clear();
+    m_work.reset(); m_output.clear(); m_help.clear(); m_profileAccessToken.clear();
     save(); emit changed();
 }

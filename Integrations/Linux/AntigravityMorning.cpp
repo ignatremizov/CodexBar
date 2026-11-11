@@ -54,7 +54,7 @@ bool AntigravityWarmup::setMorningEnabled(const QString &family, bool enabled, c
 bool AntigravityWarmup::checkMorningDue(const QString &family) {
     if (!supportsMorning(family)) return false;
     auto &r = m_records[family];
-    if (!r.morningEnabled || state(family)["paused"].toBool()) return false;
+    if (!r.morningEnabled || (state(family)["paused"].toBool() && !canVerifyAccount(family))) return false;
     const auto localNow = QDateTime::fromSecsSinceEpoch(m_now(), m_zone());
     const auto date = localNow.date().toString(Qt::ISODate);
     if (!r.morningHandledDate.isEmpty() && date <= r.morningHandledDate) return false;
