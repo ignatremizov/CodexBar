@@ -95,6 +95,9 @@ for family,prefix in [('gemini','gemini'),('gemini-argon','gemini-argon-wtu'),('
  buckets=[{'id':prefix+'-weekly','remaining_fraction':left,'reset_time':datetime.datetime.fromtimestamp(reset,datetime.timezone.utc).isoformat()}]
  if family!='gemini-argon' and not pool.get('missingSession'):
   buckets.append({'id':prefix+'-5h','remaining_fraction':session_left,'reset_time':datetime.datetime.fromtimestamp(session_reset,datetime.timezone.utc).isoformat()})
+  if 'disabledSession' in pool:
+   buckets[-1]['disabled']=pool['disabledSession']
+   buckets[-1].pop('reset_time',None)
  if pool.get('disabled'): buckets[0]['disabled']=True
  if pool.get('badDate'): buckets[0]['reset_time']='not-a-date'
  if pool.get('duplicate'): buckets.append(dict(buckets[0]))
@@ -151,6 +154,68 @@ print(json.dumps(report))
 class AntigravityWarmupTests : public QObject {
     Q_OBJECT
 private slots:
+
+    void inactiveFiveHourLimitRetainsExhaustedWeeklyReading_data() {
+        QTest::addColumn<QString>("family");
+        QTest::newRow("gemini") << QString("gemini");
+        QTest::newRow("claude-gpt") << QString("third-party");
+    }
+    void inactiveFiveHourLimitRetainsExhaustedWeeklyReading() {
+        QFETCH(QString, family); AgyFixture f;
+        f.control({{"onlyFamily", family}, {"weekly", 0.0}, {"disabledSession", true}});
+        QVERIFY(f.warmup->setEnabled(family, true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        auto state = f.warmup->state(family);
+        QCOMPARE(state["checkedAt"].toLongLong(), f.now * 1000);
+        QCOMPARE(QDateTime::fromString(state["resetAt"].toString(), Qt::ISODate).toSecsSinceEpoch(), f.now + 160);
+        QVERIFY(state["status"].toString().contains("Weekly quota exhausted"));
+        QVERIFY(state["status"].toString().contains("five-hour limit inactive"));
+        QVERIFY(!state["status"].toString().contains("unavailable"));
+        QVERIFY(!state["pending"].toBool()); QVERIFY(!state["paused"].toBool());
+        QVERIFY(f.warmup->ping(family)); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 0);
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"][family]["attempted"].toDouble(), 0.0);
+        f.advance(161); f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 0);
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"][family]["claimed"].toDouble(), 0.0);
+    }
+
+    void weeklyResetReactivatesFiveHourGateAndPingsOnlyOnce() {
+        AgyFixture f;
+        f.control({{"onlyFamily", "third-party"}, {"weekly", 0.0}, {"disabledSession", true}});
+        QVERIFY(f.warmup->setEnabled("third-party", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        f.advance(161); f.recreate();
+        f.control({{"onlyFamily", "third-party"}, {"weekly", 1.0}, {"reset", 0},
+            {"session", 1.0}, {"sessionReset", 0}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("third-party")["pending"].toBool());
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1); QCOMPARE(f.read("pings"), QByteArray("claude-fixture\n"));
+        QVERIFY(!f.warmup->state("third-party")["paused"].toBool());
+        QVERIFY(f.warmup->state("third-party")["lastSuccessAt"].toLongLong() > 0);
+        f.recreate(); f.warmup->checkDue(); QVERIFY(!f.warmup->busy()); QCOMPARE(f.pings(), 1);
+    }
+
+    void inactiveSessionDoesNotAuthorizeUnknownOrAvailableWeeklyQuota_data() {
+        QTest::addColumn<QJsonObject>("control");
+        QTest::newRow("available-weekly") << QJsonObject{{"weekly", 1.0}, {"disabledSession", true}};
+        QTest::newRow("partial-weekly") << QJsonObject{{"weekly", 0.5}, {"disabledSession", true}};
+        QTest::newRow("unknown-weekly") << QJsonObject{{"weekly", QJsonValue::Null}, {"disabledSession", true}};
+        QTest::newRow("missing-reset") << QJsonObject{{"weekly", 0.0}, {"disabledSession", false}};
+        QTest::newRow("invalid-flag") << QJsonObject{{"weekly", 0.0}, {"disabledSession", "true"}};
+        QTest::newRow("missing-session") << QJsonObject{{"weekly", 1.0}, {"missingSession", true}};
+        QTest::newRow("disabled-weekly") << QJsonObject{{"weekly", 0.0}, {"disabled", true}, {"disabledSession", true}};
+    }
+    void inactiveSessionDoesNotAuthorizeUnknownOrAvailableWeeklyQuota() {
+        QFETCH(QJsonObject, control); AgyFixture f; control["onlyFamily"] = "third-party"; f.control(control);
+        QVERIFY(f.warmup->setEnabled("third-party", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.warmup->state("third-party")["checkedAt"].toLongLong(), 0LL);
+        QVERIFY(f.warmup->ping("third-party")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 0);
+        QCOMPARE(QJsonDocument::fromJson(f.read("state.json"))["families"]["third-party"]["attempted"].toDouble(), 0.0);
+    }
 
     void epochUnstartedSessionDoesNotHideThirdPartyQuota() {
         AgyFixture f;

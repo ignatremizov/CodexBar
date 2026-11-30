@@ -106,6 +106,12 @@ if provider=='antigravity' and state.get('unstarted'):
     for extra in usage['extraRateWindows']:
         if extra['id'].endswith('3p-5h'):
             extra['window']={'usedPercent':0,'windowMinutes':300,'resetDescription':'Quota available · timer starts on use'}
+if provider=='antigravity' and state.get('weeklyExhausted'):
+    for extra in usage['extraRateWindows']:
+        if extra['id'].endswith('3p-5h'):
+            extra['usageKnown']=False
+            extra['window']={'usedPercent':0,'windowMinutes':300}
+        if extra['id'].endswith('3p-weekly'):extra['window']['usedPercent']=100
 if provider=='fireworks':
     usage={'providerCost':{'used':23.45,'limit':0,'currencyCode':'USD','period':'Last 30 days'}}
 print(json.dumps([{'provider':provider,'usage':usage}]))
@@ -537,6 +543,37 @@ private slots:
         QVERIFY(note->height() >= note->heightForWidth(note->width()));
         const auto preview = qEnvironmentVariable("CODEXBAR_UNUSED_QUOTA_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
+    }
+
+    void exhaustedWeeklyHidesInactiveSessionAndRecoveryRestoresIt() {
+        TrayFixture fixture; QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        QString accountKey;
+        for (const auto &entry : fixture.controller->usageEntries())
+            if (entry.toMap().value("provider") == "antigravity") accountKey = entry.toMap().value("accountKey").toString();
+        const auto prefix = "quota-row:antigravity:" + accountKey + ":antigravity-quota-summary-";
+        TrayPopup popup(*fixture.controller); popup.toggleAt({400, 12});
+        QTRY_VERIFY(popup.isVisible()); popup.syncNow();
+        auto *weekly = popup.findChild<QWidget *>(prefix + "3p-weekly"); QVERIFY(weekly);
+        QVERIFY(popup.findChild<QWidget *>(prefix + "3p-5h"));
+        fixture.write("control.json", R"({"weeklyExhausted":true})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000); popup.syncNow(); QTest::qWait(50);
+        QVERIFY(!popup.findChild<QWidget *>(prefix + "3p-5h"));
+        QCOMPARE(popup.findChild<QWidget *>(prefix + "3p-weekly"), weekly);
+        QCOMPARE(weekly->findChild<QLabel *>("quota-value")->text(), QString("0%"));
+        for (const auto &entry : fixture.controller->usageEntries()) {
+            const auto e = entry.toMap();
+            if (e.value("provider") != "antigravity") continue;
+            QVERIFY(!e.value("stale").toBool()); QVERIFY(e.value("error").toString().isEmpty());
+            QCOMPARE(e.value("windows").toList().size(), 3);
+        }
+        fixture.write("control.json", R"({"unstarted":true})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000); popup.syncNow(); QTest::qWait(50);
+        auto *session = popup.findChild<QWidget *>(prefix + "3p-5h"); QVERIFY(session);
+        QCOMPARE(session->findChild<QLabel *>("quota-value")->text(), QString("100%"));
+        QCOMPARE(popup.findChild<QWidget *>(prefix + "3p-weekly"), weekly);
+        QVERIFY(session->findChild<QLabel *>("quota-note")->text().contains("timer starts on use"));
     }
 
     void argonWeeklyCardHasIndependentWeeklyPingControls() {

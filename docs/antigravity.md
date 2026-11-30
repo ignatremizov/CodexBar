@@ -9,6 +9,14 @@ read_when:
 
 # Antigravity provider
 
+Current native reports can explicitly disable a five-hour bucket while its weekly
+limit is exhausted. Its bar is intentionally hidden, but the valid weekly zero
+and reset remain authoritative. Linux warm-up monitoring records that state as
+exhausted, not a failed quota check, and cannot send until a subsequent preflight
+reports both windows available. A missing or malformed bucket is not permission
+to send. Argon may share the Gemini pool; an absent separate Argon bucket never
+creates a second shared-pool ping.
+
 The Linux desktop integration has separate opt-in weekly warm-ups for shared
 Gemini, Gemini 4 Argon, and Claude/GPT, with daily five-hour warm-ups for shared
 Gemini and Claude/GPT only. Daily schedules default to

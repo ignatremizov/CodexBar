@@ -35,6 +35,40 @@ struct AntigravityUnusedWindowTests {
         #expect(windows.filter { $0.id != unused.id }.allSatisfy { $0.window.resetsAt != nil })
     }
 
+    @Test(arguments: [false, true])
+    func `disabled five hour bucket hides without discarding exhausted weekly reading`(cli: Bool) throws {
+        let remainingKey = cli ? "remaining_fraction" : "remainingFraction"
+        let resetKey = cli ? "reset_time" : "resetTime"
+        let data: [String: Any] = ["groups": [
+            ["name": "Gemini Models", "description": "Shared Gemini and Argon quota", "buckets": [
+                ["id": "gemini-weekly", remainingKey: 0.8, resetKey: "2030-01-07T10:00:00Z"],
+                ["id": "gemini-5h", remainingKey: 0.99, resetKey: "2030-01-01T15:00:00Z"],
+            ]],
+            ["name": "Claude and GPT models", "buckets": [
+                ["id": "3p-weekly", remainingKey: 0.0, resetKey: "2030-01-07T11:00:00Z"],
+                ["id": "3p-5h", remainingKey: 1.0, "disabled": true,
+                 "description": "The 5-hour limit does not currently apply because weekly quota is exhausted"],
+            ]],
+        ]]
+        let payload: [String: Any] = cli ? ["status": "SUCCESS", "num_turns": 0,
+            "command": ["name": "usage", "data": data]] : data
+        let bytes = try JSONSerialization.data(withJSONObject: payload)
+        let snapshot = try (cli ? AntigravityStatusProbe.parseCLIUsageReport(bytes) :
+            AntigravityStatusProbe.parseQuotaSummaryResponse(bytes))
+        let windows = try #require(snapshot.toUsageSnapshot().extraRateWindows)
+        // The shared snapshot retains the bucket as unknown; the desktop hides
+        // it using usageKnown, not by manufacturing an available 100% limit.
+        let visible = windows.filter { $0.usageKnown }
+        #expect(visible.map(\.title) == ["Gemini 5-hour", "Gemini weekly", "Claude/GPT weekly"])
+        let weekly = try #require(visible.first { $0.id.hasSuffix("3p-weekly") })
+        #expect(weekly.window.usedPercent == 100)
+        #expect(weekly.window.resetsAt != nil)
+        let inactive = try #require(windows.first { $0.id.hasSuffix("3p-5h") })
+        #expect(!inactive.usageKnown)
+        #expect(inactive.window.resetsAt == nil)
+        #expect(windows.allSatisfy { !$0.id.contains("argon") })
+    }
+
     @Test(arguments: [0.0, 0.5, 1.0])
     func `epoch reset never fabricates a deadline or unstarted partially used quota`(left: Double) throws {
         let payload: [String: Any] = ["groups": [["name": "Gemini", "buckets": [[

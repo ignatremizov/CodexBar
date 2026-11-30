@@ -583,6 +583,16 @@ probing an obsolete deadline or sending a second ping against shared Gemini.
 Saved opt-ins and history are retained; a separately reported bucket can restore
 the schedule later. No account, model, or shared schedule is silently changed.
 
+When a weekly limit is exhausted, agy 1.5.20 may explicitly mark its five-hour
+bucket `disabled: true` and omit that bucket's reset time. The dashboard hides the
+inactive five-hour bar, so three visible metrics can be correct. The scheduler
+still records the valid exhausted weekly reading and reset, and explains that the
+five-hour limit is inactive until the weekly reset. It does not confuse this with
+a failed read, an unlimited allowance, or an account change. Manual and automatic
+pings remain blocked; recovery requires a fresh read of both available windows.
+A missing or malformed five-hour bucket, or a disabled bucket alongside available
+weekly quota, is still treated as unknown and cannot authorize a ping.
+
 An explicit epoch-zero reset with exactly 100% remaining means an **unstarted**
 window in current agy reports. It displays “Quota available · timer starts on use”,
 not a 1970 reset or an invented five-hour countdown. Read-only checks retain the

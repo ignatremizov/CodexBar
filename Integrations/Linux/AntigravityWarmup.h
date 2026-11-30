@@ -48,7 +48,7 @@ signals:
     void changed();
 
 private:
-    struct Window { double remaining = -1; qint64 reset = 0; bool unstarted = false; };
+    struct Window { double remaining = -1; qint64 reset = 0; bool unstarted = false, inactive = false; };
     struct Quota { Window weekly, session; };
     struct Record {
         QString binding, model, status;

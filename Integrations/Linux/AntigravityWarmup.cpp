@@ -222,8 +222,11 @@ void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas, bool separat
             // a deadline until a consumed window or a manual ping establishes it.
             if (!w.unstarted && (w.remaining < 1 || r.reset > 0)) r.reset = w.reset;
             r.pending = false;
-            r.status = r.reset ? "Waiting for weekly reset · hourly quota checks" :
-                "Weekly quota unused; Ping now can start its timer";
+            r.status = w.remaining == 0 ?
+                (quotas[family].session.inactive ? "Weekly quota exhausted; five-hour limit inactive" :
+                    "Weekly quota exhausted; waiting for reset") :
+                r.reset ? "Waiting for weekly reset · hourly quota checks" :
+                    "Weekly quota unused; Ping now can start its timer";
         }
         r.remaining = w.remaining;
     }
@@ -247,7 +250,15 @@ bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quo
             if (family == "gemini-argon") separateArgonReported = true;
             if (seen.contains(id)) return false;
             seen.insert(id);
-            if (bucket.contains("disabled") && (!bucket["disabled"].isBool() || bucket["disabled"].toBool())) continue;
+            if (bucket.contains("disabled")) {
+                if (!bucket["disabled"].isBool()) continue;
+                if (bucket["disabled"].toBool()) {
+                    // Current agy suppresses the five-hour deadline when its
+                    // weekly quota is exhausted. This is inactive, NOT unlimited.
+                    if (id.endsWith("-5h")) quotas[family].session.inactive = true;
+                    continue;
+                }
+            }
             const auto value = bucket["remaining_fraction"];
             const double fraction = value.toDouble(-1);
             const auto date = QDateTime::fromString(bucket["reset_time"].toString(), Qt::ISODate);
@@ -263,9 +274,12 @@ bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quo
             else q.session = {fraction, reset, unstarted};
         }
     }
-    for (const auto &key : quotas.keys())
-        if (quotas[key].weekly.remaining < 0 || (supportsMorning(key) && quotas[key].session.remaining < 0))
-            quotas.remove(key);
+    for (const auto &key : quotas.keys()) {
+        const auto &quota = quotas[key];
+        const bool weeklyBlocked = quota.weekly.remaining == 0 && quota.session.inactive;
+        if (quota.weekly.remaining < 0 ||
+            (supportsMorning(key) && quota.session.remaining < 0 && !weeklyBlocked)) quotas.remove(key);
+    }
     return !quotas.isEmpty();
 }
 
