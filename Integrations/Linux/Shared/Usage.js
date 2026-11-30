@@ -145,7 +145,8 @@ function rows(text, showIdentity, includeIdentityHint) {
             antigravityWindows.forEach(function(extra) {
                 windows.push({key: String(extra.id || extra.title || "extra"), label: String(extra.title || "Quota"),
                     remaining: remaining(extra.window), windowMinutes: extra.window.windowMinutes,
-                    usedPercent: extra.window.usedPercent, resetsAt: extra.window.resetsAt || "", pace: ""});
+                    usedPercent: extra.window.usedPercent, resetsAt: extra.window.resetsAt || "",
+                    resetDescription: extra.window.resetDescription || "", pace: ""});
             });
         } else {
             ["primary", "secondary", "tertiary"].forEach(function(key, index) {
@@ -362,9 +363,10 @@ function quotaPercentText(window, mode) {
 
 function quotaValue(remaining, mode) { return mode === "used" ? 100 - remaining : remaining; }
 
-function resetText(timestamp, now, mode) {
+function resetText(timestamp, now, mode, description) {
     var date = new Date(timestamp);
-    if (!timestamp || !isFinite(date.getTime())) return "Reset time unavailable";
+    if (!timestamp || !isFinite(date.getTime()) || date.getTime() <= 0)
+        return description || "Reset time unavailable";
     var absolute = date.toLocaleString();
     if (mode === "absolute") return "Resets " + absolute;
     if (mode === "both") return resetLabel(timestamp, now) + " · " + absolute;

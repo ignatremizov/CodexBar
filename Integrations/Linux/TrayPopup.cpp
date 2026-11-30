@@ -35,9 +35,9 @@ QLabel *textLabel(const QString &text, int size, bool bold, QWidget *parent) {
     return label;
 }
 
-QString resetText(const QVariant &value) {
+QString resetText(const QVariant &value, const QString &description = {}) {
     const auto at = QDateTime::fromString(value.toString(), Qt::ISODate);
-    if (!at.isValid()) return "Reset time unknown";
+    if (!at.isValid() || at.toSecsSinceEpoch() <= 0) return description.isEmpty() ? "Reset time unknown" : description;
     const qint64 minutes = (QDateTime::currentDateTimeUtc().secsTo(at) + 59) / 60;
     if (minutes <= 0) return "Reset due — check to update";
     if (minutes < 60) return QString("Resets in %1m").arg(minutes);
@@ -327,7 +327,7 @@ public:
                 "QProgressBar::chunk { background:%1; border-radius:2px; }")
                 .arg(quotaColors(remaining < 0 ? -1 : left).ink);
             if (m_bars[i]->styleSheet() != barStyle) m_bars[i]->setStyleSheet(barStyle);
-            const auto reset = resetText(metric.value("resetsAt"));
+            const auto reset = resetText(metric.value("resetsAt"), metric.value("resetDescription").toString());
             m_bars[i]->setToolTip(reset);
             m_metricLabels[i]->setText(QString("%1 · %2% %3 · %4")
                 .arg(metric.value("label").toString()).arg(used ? 100 - left : left)
@@ -336,7 +336,7 @@ public:
         }
         const auto reset = !numeric.isEmpty() ? numeric.value("period").toString() :
             windows.isEmpty() ? (entry.value("lastSuccessAt").toLongLong() > 0 ? QString("No visible quota windows") : QString("Not checked")) :
-            resetText(windows.first().toMap().value("resetsAt"));
+            resetText(windows.first().toMap().value("resetsAt"), windows.first().toMap().value("resetDescription").toString());
         const bool failed = entry.value("failed").toBool();
         auto note = warmup.value("busy").toBool() ? warmup.value("status").toString() :
             checking ? QString("Checking…%1").arg(windows.isEmpty() ? "" : " · " + reset) :

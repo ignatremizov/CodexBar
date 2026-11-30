@@ -87,7 +87,7 @@ bool AntigravityWarmup::allowFreshSessionPing(const Quota &quota, const QString 
     // A full meter can be rounded. An earlier concrete reset also indicates an
     // existing session; only a fresh full five-hour window is eligible.
     if (priorPingActive || quota.session.remaining != 1 ||
-        quota.session.reset < m_now() + sessionSeconds - 120) {
+        (!quota.session.unstarted && quota.session.reset < m_now() + sessionSeconds - 120)) {
         finish(label + " ping skipped; five-hour window already active or not fresh", false); return false;
     }
     if (quota.session.reset > m_now() + sessionSeconds + 120) {

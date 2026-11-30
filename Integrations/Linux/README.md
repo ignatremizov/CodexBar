@@ -575,6 +575,15 @@ Providers → Antigravity warm-up**. Auto is off by default; enabling a pool
 performs a read-only check and then monitors once per hour. It schedules one ping
 after an observed weekly reset, with a 60-second grace plus the scheduler tick.
 
+An explicit epoch-zero reset with exactly 100% remaining means an **unstarted**
+window in current agy reports. It displays “Quota available · timer starts on use”,
+not a 1970 reset or an invented five-hour countdown. Read-only checks retain the
+other valid windows. Such a window can pass the fresh-quota preflight for an
+already-authorized due weekly/daily/follow-up ping, but malformed dates, partial
+or exhausted epoch windows, unknown quota, and unconfirmed post-send resets still
+block sending or pause uncertain attempts. An unused initial weekly window does
+not invent an automatic first-use deadline.
+
 Argon uses its own `gemini-argon-wtu-weekly` bucket and the explicit
 `gemini-4-argon-low` model by default. It is a weekly-only pool: no separate
 five-hour quota, daily 06:30 schedule, or morning-reset follow-up is inferred.

@@ -19,10 +19,6 @@ bool integer(const QJsonValue &v) {
     const double n = v.toDouble(-1);
     return v.isDouble() && std::isfinite(n) && n >= 0 && n <= 253402300000.0 && std::floor(n) == n;
 }
-qint64 epoch(const QJsonValue &v) {
-    const auto date = QDateTime::fromString(v.toString(), Qt::ISODate);
-    return date.isValid() ? date.toSecsSinceEpoch() : 0;
-}
 }
 
 QStringList AntigravityWarmup::families() { return {"gemini", "gemini-argon", "third-party"}; }
@@ -211,7 +207,7 @@ void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas) {
         const auto w = quotas[family].weekly;
         const bool due = r.reset > 0 && r.claimed != r.reset && m_now() >= r.reset;
         const bool fresh = r.reset > 0 && r.remaining >= 0 && r.remaining < 1 && w.remaining == 1 &&
-            w.reset > r.reset + grace;
+            (w.unstarted || w.reset > r.reset + grace);
         r.checked = m_now();
         if ((due || fresh || r.pending) && w.remaining == 1 && r.claimed != r.reset) {
             r.pending = true;
@@ -219,7 +215,7 @@ void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas) {
         } else {
             // Untouched initial windows can slide with wall time. Do not invent
             // a deadline until a consumed window or a manual ping establishes it.
-            if (w.remaining < 1 || r.reset > 0) r.reset = w.reset;
+            if (!w.unstarted && (w.remaining < 1 || r.reset > 0)) r.reset = w.reset;
             r.pending = false;
             r.status = r.reset ? "Waiting for weekly reset · hourly quota checks" :
                 "Weekly quota unused; Ping now can start its timer";
@@ -247,12 +243,17 @@ bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quo
             if (bucket.contains("disabled") && (!bucket["disabled"].isBool() || bucket["disabled"].toBool())) continue;
             const auto value = bucket["remaining_fraction"];
             const double fraction = value.toDouble(-1);
-            const qint64 reset = epoch(bucket["reset_time"]);
+            const auto date = QDateTime::fromString(bucket["reset_time"].toString(), Qt::ISODate);
+            const qint64 reset = date.toSecsSinceEpoch();
+            // agy 1.5.18 uses a real epoch-zero date for an unused window.
+            // Missing/malformed dates and non-full epoch windows are NOT this signal.
+            const bool unstarted = date.isValid() && reset == 0 && fraction == 1;
             const auto duration = id.endsWith("weekly") ? week : 5 * 3600;
             if (!value.isDouble() || !std::isfinite(fraction) || fraction < 0 || fraction > 1 ||
-                reset <= 0 || reset > m_now() + duration + 3600) continue;
+                !date.isValid() || (!unstarted && reset <= 0) || reset > m_now() + duration + 3600) continue;
             auto &q = quotas[family];
-            if (id.endsWith("weekly")) q.weekly = {fraction, reset}; else q.session = {fraction, reset};
+            if (id.endsWith("weekly")) q.weekly = {fraction, reset, unstarted};
+            else q.session = {fraction, reset, unstarted};
         }
     }
     for (const auto &key : quotas.keys())

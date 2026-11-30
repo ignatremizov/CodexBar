@@ -77,6 +77,9 @@ As of Antigravity 2.x, the Antigravity app and `agy` CLI payloads can be richer 
 - `Gemini 4 Argon`: a separate weekly limit when the backend reports `gemini-argon-wtu-weekly`.
 - `Claude and GPT models`: weekly limit and five-hour limit.
 
+An epoch-zero reset on a full unused window is shown as quota available with its
+timer starting on use, not as an overdue reset. No reset deadline is invented.
+
 The Argon bucket is labeled **Gemini 4 Argon weekly**, keeping its own percentage,
 reset time, and stable bucket ID rather than appearing as a second generic Gemini weekly
 limit. Gemini model-specific group names are preserved; accounts without a separate Argon bucket

@@ -88,7 +88,7 @@ Frame {
                     visible: !scalar
                     Layout.fillWidth: true
                     Label {
-                        text: Usage.resetText(modelData.resetsAt, clock.now, desktop.settings.resetDisplay)
+                        text: Usage.resetText(modelData.resetsAt, clock.now, desktop.settings.resetDisplay, modelData.resetDescription)
                         opacity: 0.65
                         Layout.preferredWidth: implicitWidth
                     }

@@ -152,6 +152,66 @@ class AntigravityWarmupTests : public QObject {
     Q_OBJECT
 private slots:
 
+    void epochUnstartedSessionDoesNotHideThirdPartyQuota() {
+        AgyFixture f;
+        f.control({{"missingFamily", "gemini-argon"}, {"pools", QJsonObject{
+            {"third-party", QJsonObject{{"session", 1.0}, {"sessionReset", 0}}}}}});
+        QVERIFY(f.warmup->setEnabled("third-party", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("third-party")["status"].toString().startsWith("Waiting for weekly reset"));
+        QVERIFY(f.warmup->state("third-party")["checkedAt"].toDouble() > 0);
+        QVERIFY(f.warmup->ping("third-party")); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1); QVERIFY(!f.warmup->state("third-party")["paused"].toBool());
+    }
+
+    void epochUnstartedSessionCanWarmMorningAndFollowup() {
+        AgyFixture f; f.prepareFollowup();
+        f.control({{"session", 1.0}, {"sessionReset", 0}, {"unchangedReset", true}});
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1);
+        f.advance(18060); f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 2); QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        f.recreate(); f.warmup->checkDue(); QCOMPARE(f.pings(), 2);
+    }
+
+    void epochUnstartedWeeklyNeedsKnownDueWindowAndVerifiesNewTimer() {
+        AgyFixture f;
+        f.control({{"weekly", 1.0}, {"reset", 0}, {"session", 1.0}, {"sessionReset", 0}});
+        QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->monitor());
+        QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini")["resetAt"].toString().isEmpty());
+        QVERIFY(f.warmup->state("gemini")["status"].toString().contains("unused"));
+        f.warmup->checkDue(); QVERIFY(!f.warmup->busy()); QCOMPARE(f.pings(), 0);
+        f.control({}); QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        f.advance(161);
+        f.control({{"weekly", 1.0}, {"reset", 0}, {"session", 1.0}, {"sessionReset", 0}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini")["pending"].toBool());
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), 1); QVERIFY(!f.warmup->state("gemini")["paused"].toBool());
+        f.recreate(); f.warmup->checkDue(); QCOMPARE(f.pings(), 1);
+    }
+
+    void epochUnstartedDoesNotAuthorizePartialExhaustedOrUnverifiedWindows_data() {
+        QTest::addColumn<QJsonObject>("control"); QTest::addColumn<int>("expectedPings");
+        QTest::newRow("partially-used") << QJsonObject{{"session", 0.9}, {"sessionReset", 0}} << 0;
+        QTest::newRow("exhausted") << QJsonObject{{"session", 0.0}, {"sessionReset", 0}} << 0;
+        QTest::newRow("invalid-weekly-time") << QJsonObject{{"weekly", 1.0}, {"badDate", true}} << 0;
+        QTest::newRow("missing-window") << QJsonObject{{"missingSession", true}} << 0;
+        QTest::newRow("unconfirmed-after-send") << QJsonObject{{"session", 1.0}, {"sessionReset", 0},
+            {"unchangedSessionReset", true}} << 1;
+    }
+    void epochUnstartedDoesNotAuthorizePartialExhaustedOrUnverifiedWindows() {
+        QFETCH(QJsonObject, control); QFETCH(int, expectedPings); AgyFixture f; f.prepareFollowup();
+        f.control(control); f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QCOMPARE(f.pings(), expectedPings);
+        if (expectedPings) {
+            QVERIFY(f.warmup->state("gemini")["paused"].toBool());
+            QVERIFY(f.warmup->state("gemini")["lastPingText"].toString().isEmpty());
+            f.advance(86400); f.recreate(); f.warmup->checkDue(); QCOMPARE(f.pings(), expectedPings);
+        }
+    }
+
     void verifiedSameAccountRotationRetainsAllScheduleClaimsAndHistory() {
         AgyFixture f; f.prepareFollowup();
         for (const auto &family : AntigravityWarmup::families()) QVERIFY(f.warmup->setEnabled(family, true));

@@ -252,3 +252,21 @@ test('Antigravity percentage text distinguishes a tiny ping from unused quota', 
     assert.equal(usage.quotaPercentText({remaining: 87}, 'remaining'), '87%');
     assert.equal(usage.quotaPercentText({}, 'remaining'), '—');
 });
+
+
+test('unused Antigravity windows keep quota without a fake reset deadline', () => {
+    const description = 'Quota available · timer starts on use';
+    const row = usage.rows(JSON.stringify([{provider: 'antigravity', usage: {extraRateWindows: [{
+        id: 'antigravity-quota-summary-3p-5h', title: 'Claude/GPT 5-hour',
+        window: {usedPercent: 0, windowMinutes: 300, resetDescription: description}
+    }]}}]))[0];
+    assert.equal(row.windows.length, 1);
+    assert.equal(row.windows[0].remaining, 100);
+    assert.equal(row.windows[0].resetsAt, '');
+    assert.equal(row.windows[0].resetDescription, description);
+    for (const mode of ['relative', 'absolute', 'both']) {
+        assert.equal(usage.resetText('', Date.now(), mode, description), description);
+        assert.equal(usage.resetText('1970-01-01T00:00:00Z', Date.now(), mode), 'Reset time unavailable');
+    }
+    assert.equal(usage.pace(row.windows[0], Date.now()), null);
+});

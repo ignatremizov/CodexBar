@@ -522,7 +522,8 @@ QJsonObject DesktopController::snapshot() const {
             window["warning"] = m_settings.value("warningColors").toBool() && remaining <= m_settings.value("notifyThreshold").toInt();
             // This model contains no identity; display fields keep adapters consistent with native windows.
             window["resetText"] = call(m_usageModel, "resetText",
-                {window.value("resetsAt").toString(), double(QDateTime::currentMSecsSinceEpoch()), m_settings.value("resetDisplay").toString()}).toString();
+                {window.value("resetsAt").toString(), double(QDateTime::currentMSecsSinceEpoch()), m_settings.value("resetDisplay").toString(),
+                    window.value("resetDescription").toString()}).toString();
             windows.append(QJsonObject::fromVariantMap(window));
         }
         compact.append(QJsonObject{{"provider", row.value("provider").toString()},

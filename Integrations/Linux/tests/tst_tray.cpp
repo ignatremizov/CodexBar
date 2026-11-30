@@ -102,6 +102,10 @@ if provider=='antigravity':
         usage['extraRateWindows'].insert(2, {'id':'antigravity-quota-summary-gemini-argon-wtu-weekly',
             'title':'Gemini 4 Argon weekly','window':{'usedPercent':100-state.get('argonRemaining',87),'windowMinutes':10080,
             'resetsAt':(datetime.datetime.now(datetime.timezone.utc)+datetime.timedelta(days=6)).isoformat()}})
+if provider=='antigravity' and state.get('unstarted'):
+    for extra in usage['extraRateWindows']:
+        if extra['id'].endswith('3p-5h'):
+            extra['window']={'usedPercent':0,'windowMinutes':300,'resetDescription':'Quota available · timer starts on use'}
 if provider=='fireworks':
     usage={'providerCost':{'used':23.45,'limit':0,'currencyCode':'USD','period':'Last 30 days'}}
 print(json.dumps([{'provider':provider,'usage':usage}]))
@@ -502,6 +506,37 @@ private slots:
         const auto preview = qEnvironmentVariable("CODEXBAR_TRAY_PREVIEW");
         if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
         popup.hide();
+    }
+
+
+    void mergedPoolsRemoveArgonAndShowUnstartedThirdPartyWindow() {
+        TrayFixture fixture; QTRY_VERIFY_WITH_TIMEOUT(fixture.ready(), 4000);
+        fixture.write("control.json", R"({"argon":true})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        QString accountKey;
+        for (const auto &entry : fixture.controller->usageEntries())
+            if (entry.toMap().value("provider") == "antigravity") accountKey = entry.toMap().value("accountKey").toString();
+        const auto prefix = "quota-row:antigravity:" + accountKey + ":antigravity-quota-summary-";
+        TrayPopup popup(*fixture.controller); popup.toggleAt({400, 12});
+        QTRY_VERIFY(popup.isVisible()); popup.syncNow();
+        auto *shared = popup.findChild<QWidget *>(prefix + "gemini-weekly");
+        QVERIFY(shared);
+        fixture.write("control.json", R"({"unstarted":true})");
+        QVERIFY(fixture.controller->checkProvider("antigravity"));
+        QTRY_VERIFY_WITH_TIMEOUT(!fixture.controller->busy(), 4000);
+        popup.syncNow(); QTest::qWait(60);
+        auto *thirdParty = popup.findChild<QWidget *>(prefix + "3p-5h");
+        QVERIFY(thirdParty);
+        QCOMPARE(popup.findChild<QWidget *>(prefix + "gemini-weekly"), shared);
+        QVERIFY(!popup.findChild<QWidget *>(prefix + "gemini-argon-wtu-weekly"));
+        QCOMPARE(thirdParty->findChild<QLabel *>("quota-value")->text(), QString("100%"));
+        auto *note = thirdParty->findChild<QLabel *>("quota-note"); QVERIFY(note);
+        QVERIFY(note->text().contains("Quota available · timer starts on use"));
+        QVERIFY(!note->text().contains("Reset due"));
+        QVERIFY(note->height() >= note->heightForWidth(note->width()));
+        const auto preview = qEnvironmentVariable("CODEXBAR_UNUSED_QUOTA_PREVIEW");
+        if (!preview.isEmpty()) QVERIFY(popup.grab().save(preview));
     }
 
     void argonWeeklyCardHasIndependentWeeklyPingControls() {

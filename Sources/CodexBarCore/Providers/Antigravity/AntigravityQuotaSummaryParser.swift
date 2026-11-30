@@ -93,13 +93,18 @@ extension AntigravityStatusProbe {
         let bucketId = (payload.bucketId ?? payload.id)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayName = (payload.displayName ?? payload.name)?.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let resolvedBucketId = bucketId, !resolvedBucketId.isEmpty else { return nil }
-        let resetTime = payload.resetTime.flatMap { Self.parseDate($0) }
+        let reportedReset = payload.resetTime.flatMap { Self.parseDate($0) }
+        let remaining = payload.remainingFraction ?? payload.remaining?.remainingFraction
+        // An epoch-zero reset is agy's explicit unused-window marker, not a
+        // deadline in 1970. Do not infer an active countdown from wall time.
+        let unstarted = remaining == 1 && reportedReset?.timeIntervalSince1970 == 0
+        let resetTime = reportedReset.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
         return AntigravityQuotaSummaryBucket(
             bucketId: resolvedBucketId,
             displayName: self.nonEmpty(displayName) ?? resolvedBucketId,
-            remainingFraction: payload.remainingFraction ?? payload.remaining?.remainingFraction,
+            remainingFraction: remaining,
             resetTime: resetTime,
-            resetDescription: payload.description,
+            resetDescription: unstarted ? "Quota available · timer starts on use" : payload.description,
             disabled: payload.disabled ?? false)
     }
 
