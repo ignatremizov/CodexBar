@@ -64,6 +64,7 @@ private:
         qint64 lastSuccess = 0;
         QString lastSuccessKind{};
         QString accountKey{};
+        bool poolMissing = false;
     };
     enum class Phase { Idle, Version, Help, Bootstrap, Identity, Quota, Ping, Verify };
     enum class Operation { Monitor, Manual, Automatic, Morning, Followup };
@@ -111,8 +112,8 @@ private:
     void completed(bool failed);
     void finish(const QString &status, bool pause);
     void killChild();
-    bool decodeQuota(const QJsonObject &report, QMap<QString, Quota> &quotas) const;
-    void observe(const QMap<QString, Quota> &quotas);
+    bool decodeQuota(const QJsonObject &report, QMap<QString, Quota> &quotas, bool &separateArgonReported) const;
+    void observe(const QMap<QString, Quota> &quotas, bool separateArgonReported);
     void addPresentation(QVariantMap &state, const Record &record) const;
     void load();
     bool save();

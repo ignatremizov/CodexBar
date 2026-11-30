@@ -575,6 +575,14 @@ Providers → Antigravity warm-up**. Auto is off by default; enabling a pool
 performs a read-only check and then monitors once per hour. It schedules one ping
 after an observed weekly reset, with a 60-second grace plus the scheduler tick.
 
+With agy 1.5.18 and later, accounts where Argon has joined the shared Gemini group
+no longer report a separate Argon window. The shared Gemini schedule covers that shared quota. When
+a successful native report drops the separate Argon bucket, its old independent
+schedule becomes **inactive** (including after restart) rather than repeatedly
+probing an obsolete deadline or sending a second ping against shared Gemini.
+Saved opt-ins and history are retained; a separately reported bucket can restore
+the schedule later. No account, model, or shared schedule is silently changed.
+
 An explicit epoch-zero reset with exactly 100% remaining means an **unstarted**
 window in current agy reports. It displays “Quota available · timer starts on use”,
 not a 1970 reset or an invented five-hour countdown. Read-only checks retain the
@@ -584,7 +592,7 @@ or exhausted epoch windows, unknown quota, and unconfirmed post-send resets stil
 block sending or pause uncertain attempts. An unused initial weekly window does
 not invent an automatic first-use deadline.
 
-Argon uses its own `gemini-argon-wtu-weekly` bucket and the explicit
+For older accounts/reports, Argon uses its own `gemini-argon-wtu-weekly` bucket and the explicit
 `gemini-4-argon-low` model by default. It is a weekly-only pool: no separate
 five-hour quota, daily 06:30 schedule, or morning-reset follow-up is inferred.
 A missing, disabled, invalid, or exhausted Argon bucket blocks sending; a full

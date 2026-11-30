@@ -32,6 +32,7 @@ void AntigravityWarmup::addPresentation(QVariantMap &state, const Record &r) con
             " local · after morning succeeds";
         else after = "After-reset ping: on · waiting for a verified morning ping";
     }
+    if (r.poolMissing) weekly = "Weekly auto: inactive · separate Argon quota not reported";
     state["weeklySummary"] = weekly;
     state["morningSummary"] = daily;
     state["followupSummary"] = after;

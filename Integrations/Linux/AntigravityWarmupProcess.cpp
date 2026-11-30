@@ -259,14 +259,15 @@ void AntigravityWarmup::completed(bool failed) {
         run(Phase::Verify, quotaArguments(m_models.value(m_family)), true); return;
     }
     QMap<QString, Quota> quotas;
-    if (!decodeQuota(report, quotas) || (!m_family.isEmpty() && !quotas.contains(m_family))) {
+    bool separateArgonReported = false;
+    if (!decodeQuota(report, quotas, separateArgonReported) || (!m_family.isEmpty() && !quotas.contains(m_family))) {
         finish(m_phase == Phase::Verify ? "Ping sent; quota unavailable. Check manually" :
             m_family == "gemini-argon" ? "Known separate Argon weekly quota required; nothing sent" :
                 "Known weekly and five-hour quotas required; nothing sent", m_phase == Phase::Verify); return;
     }
     m_nextMonitor = 0;
     if (m_operation == Operation::Monitor) {
-        observe(quotas); finish({}, false); return;
+        observe(quotas, separateArgonReported); finish({}, false); return;
     }
     auto &r = m_records[m_family];
     const auto q = quotas[m_family];

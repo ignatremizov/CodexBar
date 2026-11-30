@@ -212,6 +212,24 @@ private slots:
         }
     }
 
+    void removedArgonPoolStopsSeparateScheduleWithoutTouchingConsent() {
+        AgyFixture f;
+        QVERIFY(f.warmup->setEnabled("gemini", true)); QVERIFY(f.warmup->setEnabled("gemini-argon", true));
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        f.advance(161); f.control({{"missingFamily", "gemini-argon"}, {"weekly", 1.0}});
+        QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(f.warmup->state("gemini-argon")["poolMissing"].toBool());
+        QVERIFY(f.warmup->state("gemini-argon")["enabled"].toBool());
+        QVERIFY(f.warmup->state("gemini-argon")["weeklySummary"].toString().contains("inactive"));
+        f.warmup->checkDue(); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000); QCOMPARE(f.pings(), 1);
+        const auto calls = f.calls().size(); f.recreate(); f.warmup->checkDue();
+        QVERIFY(!f.warmup->busy()); QCOMPARE(f.calls().size(), calls);
+        QCOMPARE(f.read("pings"), QByteArray("gemini-fixture\n"));
+        f.control({}); QVERIFY(f.warmup->monitor()); QTRY_VERIFY_WITH_TIMEOUT(!f.warmup->busy(), 5000);
+        QVERIFY(!f.warmup->state("gemini-argon")["poolMissing"].toBool());
+        QVERIFY(f.warmup->state("gemini-argon")["enabled"].toBool());
+    }
+
     void verifiedSameAccountRotationRetainsAllScheduleClaimsAndHistory() {
         AgyFixture f; f.prepareFollowup();
         for (const auto &family : AntigravityWarmup::families()) QVERIFY(f.warmup->setEnabled(family, true));

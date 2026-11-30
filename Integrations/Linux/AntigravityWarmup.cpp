@@ -120,12 +120,12 @@ QVariantMap AntigravityWarmup::state(const QString &family) const {
     const bool mismatch = credentialMismatch || modelMismatch || accountMismatch;
     const bool verifying = credentialMismatch && canVerifyAccount(family);
     const bool paused = r.paused || mismatch || m_blocked;
-    const bool available = !current.isEmpty() && families().contains(family) && !m_blocked;
+    const bool available = !current.isEmpty() && families().contains(family) && !m_blocked && !r.poolMissing;
     const auto at = r.reset > 0 ? QDateTime::fromSecsSinceEpoch(r.reset + grace).toUTC().toString(Qt::ISODate) : QString();
     const auto morning = nextMorning(r);
     const auto followup = followupTarget(r);
     QVariantMap result{{"family", family}, {"label", familyLabel(family)}, {"supportsMorning", supportsMorning(family)},
-        {"enabled", r.enabled}, {"paused", paused}, {"available", available},
+        {"enabled", r.enabled}, {"paused", paused}, {"available", available}, {"poolMissing", r.poolMissing},
         {"model", m_models.value(family)}, {"busy", busy() && (m_family.isEmpty() || m_family == family)},
         {"resetAt", at}, {"pending", r.pending}, {"checkedAt", double(r.checked * 1000)},
         {"morningEnabled", r.morningEnabled}, {"morningTime", r.morningTime},
@@ -189,18 +189,23 @@ void AntigravityWarmup::checkDue() {
     for (const auto &family : families()) if (checkFollowupDue(family)) return;
     for (const auto &family : families()) {
         auto &r = m_records[family];
-        if (!r.enabled || r.paused || !r.reset || r.claimed == r.reset || m_now() < m_nextMonitor) continue;
+        if (!r.enabled || r.paused || r.poolMissing || !r.reset || r.claimed == r.reset || m_now() < m_nextMonitor) continue;
         if (state(family)["paused"].toBool() && !canVerifyAccount(family)) continue;
         if (r.pending || m_now() >= r.reset + grace) { start(Operation::Automatic, family); return; }
     }
 }
 
-void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas) {
+void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas, bool separateArgonReported) {
     for (const auto &family : families()) {
         auto &r = m_records[family];
         if (!r.enabled || r.paused || !acceptsAccount(family)) continue;
+        // A removed bucket is not a fresh reset or permission to spend from a
+        // different pool. Retain opt-in/history, but stop its independent timer.
+        if (family == "gemini-argon") r.poolMissing = !separateArgonReported;
         if (!quotas.contains(family)) {
-            r.status = supportsMorning(family) ? "Weekly or five-hour quota unavailable; no ping scheduled from this check" :
+            r.pending = false;
+            r.status = r.poolMissing ? "Separate Argon quota no longer reported; no separate ping. Shared Gemini scheduling is unchanged" :
+                supportsMorning(family) ? "Weekly or five-hour quota unavailable; no ping scheduled from this check" :
                 "Argon weekly quota unavailable; no ping scheduled from this check";
             continue;
         }
@@ -224,7 +229,8 @@ void AntigravityWarmup::observe(const QMap<QString, Quota> &quotas) {
     }
 }
 
-bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quota> &quotas) const {
+bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quota> &quotas, bool &separateArgonReported) const {
+    separateArgonReported = false;
     if (report["status"] != "SUCCESS" || report["num_turns"].toDouble(-1) != 0 ||
         report["command"].toObject()["name"] != "usage" || report.contains("error")) return false;
     const auto groups = report["command"].toObject()["data"].toObject()["groups"];
@@ -238,6 +244,7 @@ bool AntigravityWarmup::decodeQuota(const QJsonObject &report, QMap<QString, Quo
             const auto id = bucket["id"].toString();
             const auto family = familyForWindow("antigravity-quota-summary-" + id);
             if (family.isEmpty()) continue;
+            if (family == "gemini-argon") separateArgonReported = true;
             if (seen.contains(id)) return false;
             seen.insert(id);
             if (bucket.contains("disabled") && (!bucket["disabled"].isBool() || bucket["disabled"].toBool())) continue;
@@ -281,6 +288,11 @@ void AntigravityWarmup::load() {
             v["enabled"].toBool(), v["paused"].toBool(), v["pending"].toBool(),
             qint64(v["reset"].toDouble()), qint64(v["claimed"].toDouble()), qint64(v["attempted"].toDouble()),
             qint64(v["checked"].toDouble()), n};
+        if (v.contains("poolMissing") && (!v["poolMissing"].isBool() ||
+                (v["poolMissing"].toBool() && it.key() != "gemini-argon"))) {
+            m_blocked = true; m_records.clear(); return;
+        }
+        r.poolMissing = v["poolMissing"].toBool();
         if (v.contains("accountKey")) {
             if (!v["accountKey"].isString() ||
                 !QRegularExpression("^[0-9a-f]{64}$").match(v["accountKey"].toString()).hasMatch()) {
@@ -349,7 +361,7 @@ bool AntigravityWarmup::save() {
     for (auto it = m_records.cbegin(); it != m_records.cend(); ++it) {
         const auto &r = it.value();
         records[it.key()] = QJsonObject{{"binding", r.binding}, {"model", r.model}, {"status", r.status},
-            {"enabled", r.enabled}, {"paused", r.paused}, {"pending", r.pending}, {"remaining", r.remaining},
+            {"enabled", r.enabled}, {"paused", r.paused}, {"pending", r.pending}, {"poolMissing", r.poolMissing}, {"remaining", r.remaining},
             {"reset", double(r.reset)}, {"claimed", double(r.claimed)}, {"attempted", double(r.attempted)},
             {"checked", double(r.checked)}, {"inFlight", m_phase == Phase::Ping && m_family == it.key()},
             {"morning", QJsonObject{{"enabled", r.morningEnabled}, {"time", r.morningTime},
