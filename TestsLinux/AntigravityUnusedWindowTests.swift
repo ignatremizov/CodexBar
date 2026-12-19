@@ -70,6 +70,28 @@ struct AntigravityUnusedWindowTests {
     }
 
     @Test(arguments: [0.0, 0.5, 1.0])
+    func `omitted reset marks only a full available window as unused`(left: Double) throws {
+        let data: [String: Any] = ["groups": [["name": "Claude and GPT models", "buckets": [
+            ["id": "3p-weekly", "remaining_fraction": left],
+            ["id": "3p-5h", "remaining_fraction": left],
+        ]]]]
+        let payload: [String: Any] = [
+            "status": "SUCCESS",
+            "num_turns": 0,
+            "command": ["name": "usage", "data": data],
+        ]
+        let snapshot = try AntigravityStatusProbe.parseCLIUsageReport(JSONSerialization.data(withJSONObject: payload))
+        let windows = try #require(snapshot.toUsageSnapshot().extraRateWindows)
+        #expect(windows.count == 2)
+        for entry in windows {
+            #expect(entry.usageKnown)
+            #expect(entry.window.resetsAt == nil)
+            #expect(entry.window.usedPercent == (1 - left) * 100)
+            #expect((entry.window.resetDescription == "Quota available · timer starts on use") == (left == 1))
+        }
+    }
+
+    @Test(arguments: [0.0, 0.5, 1.0])
     func `epoch reset never fabricates a deadline or unstarted partially used quota`(left: Double) throws {
         let payload: [String: Any] = ["groups": [["name": "Gemini", "buckets": [[
             "id": "gemini-5h", "remainingFraction": left, "resetTime": "1970-01-01T00:00:00Z",

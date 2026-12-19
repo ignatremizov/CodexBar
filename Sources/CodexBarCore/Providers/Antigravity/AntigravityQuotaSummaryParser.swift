@@ -95,9 +95,10 @@ extension AntigravityStatusProbe {
         guard let resolvedBucketId = bucketId, !resolvedBucketId.isEmpty else { return nil }
         let reportedReset = payload.resetTime.flatMap { Self.parseDate($0) }
         let remaining = payload.remainingFraction ?? payload.remaining?.remainingFraction
-        // An epoch-zero reset is agy's explicit unused-window marker, not a
-        // deadline in 1970. Do not infer an active countdown from wall time.
-        let unstarted = remaining == 1 && reportedReset?.timeIntervalSince1970 == 0
+        // Native agy reports a fully available, unstarted window with either
+        // an epoch-zero reset or no reset timestamp. Never invent a deadline.
+        let unstarted = payload.disabled != true && remaining == 1 &&
+            (payload.resetTime == nil || reportedReset?.timeIntervalSince1970 == 0)
         let resetTime = reportedReset.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
         return AntigravityQuotaSummaryBucket(
             bucketId: resolvedBucketId,

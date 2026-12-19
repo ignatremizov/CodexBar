@@ -11,13 +11,13 @@ read_when:
 
 Current native reports can explicitly disable a five-hour bucket while its weekly
 limit is exhausted. Its bar is intentionally hidden, but the valid weekly zero
-and reset remain authoritative. Linux warm-up monitoring records that state as
+and reset remain authoritative. Warm-up monitoring records that state as
 exhausted, not a failed quota check, and cannot send until a subsequent preflight
 reports both windows available. A missing or malformed bucket is not permission
 to send. Argon may share the Gemini pool; an absent separate Argon bucket never
 creates a second shared-pool ping.
 
-The Linux desktop integration has separate opt-in weekly warm-ups for shared
+The Linux and macOS desktop integrations have separate opt-in weekly warm-ups for shared
 Gemini, Gemini 4 Argon, and Claude/GPT, with daily five-hour warm-ups for shared
 Gemini and Claude/GPT only. Daily schedules default to
 06:30 local, targeting a reset around 11:30, and skip an already-running session.
@@ -87,8 +87,8 @@ As of Antigravity 2.x, the Antigravity app and `agy` CLI payloads can be richer 
 
 Current agy reports may merge Argon into the shared Gemini group and omit the
 separate bucket; in that case only the four reported shared/third-party windows
-are displayed. An epoch-zero reset on a full unused window is shown as quota
-available with its timer starting on use, not as an overdue reset. Linux suspends
+are displayed. An epoch-zero or omitted reset on a full unused window is shown as quota
+available with its timer starting on use, not as an overdue reset. Warm-up monitoring suspends
 the obsolete separate-Argon schedule without transferring its consent or sending
 a duplicate shared-pool ping.
 
@@ -96,7 +96,7 @@ When reported separately, the Argon bucket is labeled **Gemini 4 Argon weekly**,
 reset time, and stable bucket ID rather than appearing as a second generic Gemini weekly
 limit. Gemini model-specific group names are preserved; accounts without a separate Argon bucket
 keep the original shared windows. This applies to both the quota-summary API and native
-CLI usage reports, so all frontends receive the same labels. Linux Argon has its own **Ping now** and **Auto** controls, defaulting to
+CLI usage reports, so all frontends receive the same labels. Argon has its own **Ping** and **Auto** controls, defaulting to
 `gemini-4-argon-low`. Its preflight requires the separate Argon bucket and never
 substitutes the shared Gemini quota. Existing shared-pool schedules are unchanged;
 Argon Auto is off until explicitly enabled. No Argon daily/five-hour schedule is inferred.
