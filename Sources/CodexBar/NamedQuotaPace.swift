@@ -43,6 +43,47 @@ enum NamedQuotaPace {
         }
     }
 
+    static func antigravityLine(
+        entry: NamedRateWindow,
+        observedAt: Date,
+        visible: Bool,
+        now: Date) -> Line?
+    {
+        let window = entry.window
+        guard visible,
+              now.timeIntervalSinceReferenceDate.isFinite,
+              observedAt.timeIntervalSinceReferenceDate.isFinite,
+              observedAt <= now,
+              !window.isSyntheticPlaceholder,
+              window.usedPercent.isFinite, window.usedPercent > 0, window.usedPercent < 100,
+              let minutes = window.windowMinutes, minutes > 0,
+              let reset = window.resetsAt, reset.timeIntervalSinceReferenceDate.isFinite,
+              reset > now
+        else { return nil }
+        let duration = TimeInterval(minutes) * 60
+        let remainingTime = reset.timeIntervalSince(observedAt)
+        let elapsed = duration - remainingTime
+        guard duration.isFinite, duration < TimeInterval(Int.max),
+              remainingTime > 0, elapsed >= max(60, duration * 0.01), elapsed <= duration
+        else { return nil }
+        let projected = window.usedPercent * duration / elapsed
+        let text: String
+        if projected > 100 {
+            let eta = (100 - window.usedPercent) * elapsed / window.usedPercent
+            guard eta.isFinite, eta >= 0, eta < duration else { return nil }
+            let countdown = UsageFormatter.resetCountdownDescription(
+                from: observedAt.addingTimeInterval(eta), now: observedAt)
+            text = "At this pace: runs out \(countdown)"
+        } else {
+            let leftAtReset = Int(max(0, 100 - projected).rounded())
+            text = "At this pace: ~\(leftAtReset)% left at reset"
+        }
+        return Line(
+            id: entry.id,
+            text: text,
+            help: "\(entry.title) elapsed-window forecast from the latest Antigravity quota check.")
+    }
+
     private static func summary(
         window: RateWindow,
         observedAt: Date,

@@ -57,6 +57,7 @@ final class CodexNamedAccountsModel {
     @ObservationIgnored var warmupConfigurationRevisions: [NativeWarmupPool: UUID] = [
         .codex: UUID(),
         .gemini: UUID(),
+        .geminiArgon: UUID(),
         .thirdParty: UUID(),
     ]
     @ObservationIgnored var warmupOperationPool: NativeWarmupPool?

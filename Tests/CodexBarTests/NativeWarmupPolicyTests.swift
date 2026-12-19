@@ -285,6 +285,103 @@ struct NativeWarmupPolicyTests {
             manual: true) { _ in }
         NativeWarmupPolicy.finish(&record, permit: permit, outcome: NativeWarmupOutcome(.verified, quota: quota))
         #expect(record.verifiedMorningReset == nil)
+        #expect(record.lastSuccessAt == self.now)
+        #expect(record.lastSuccessKind == .manual)
+    }
+
+    @Test
+    func `argon pool is weekly only suspends when merged and never accepts shared Gemini models`() throws {
+        let validArgon = NativeWarmupBinding(
+            provider: .antigravity,
+            pool: .geminiArgon,
+            identity: "fixture-identity",
+            model: "gemini-4-argon-low",
+            executablePath: "/fixture/native-cli",
+            executableFingerprint: "fixture-executable-digest")
+        #expect(validArgon.isValid)
+        let badShared = NativeWarmupBinding(
+            provider: .antigravity,
+            pool: .gemini,
+            identity: "fixture-identity",
+            model: "gemini-4-argon-low",
+            executablePath: "/fixture/native-cli",
+            executableFingerprint: "fixture-executable-digest")
+        #expect(!badShared.isValid)
+        var record = NativeWarmupRecord()
+        var prefs = NativeWarmupPreferences()
+        prefs.weeklyEnabled = true
+        prefs.dailyEnabled = true
+        prefs.followupEnabled = true
+        try NativeWarmupPolicy.consent(&record, binding: validArgon, preferences: prefs)
+        #expect(record.preferences.weeklyEnabled)
+        #expect(!record.preferences.dailyEnabled)
+        #expect(!record.preferences.followupEnabled)
+        let argonReset = self.now.addingTimeInterval(3600)
+        let presentQuota = NativeWarmupQuota(
+            binding: validArgon,
+            usage: UsageSnapshot(
+                primary: nil,
+                secondary: RateWindow(
+                    usedPercent: 10,
+                    windowMinutes: 10080,
+                    resetsAt: argonReset,
+                    resetDescription: nil),
+                updatedAt: self.now),
+            separateArgonPresent: true)
+        NativeWarmupPolicy.observe(&record, quota: presentQuota, now: self.now)
+        #expect(!record.poolMissing)
+        #expect(record.observedWeeklyReset == argonReset)
+        let mergedQuota = NativeWarmupQuota(
+            binding: validArgon,
+            usage: UsageSnapshot(primary: nil, secondary: nil, updatedAt: self.now),
+            separateArgonPresent: false)
+        NativeWarmupPolicy.observe(&record, quota: mergedQuota, now: self.now)
+        #expect(record.poolMissing)
+        #expect(NativeWarmupPolicy.due(
+            record: record,
+            current: validArgon,
+            now: argonReset.addingTimeInterval(120),
+            calendar: NativeWarmupFixture.calendar()) == nil)
+    }
+
+    @Test
+    func `antigravity warmup parser accepts omitted unused reset and disabled 5h on exhausted weekly`() throws {
+        let binding = NativeWarmupBinding(
+            provider: .antigravity,
+            pool: .thirdParty,
+            identity: "fixture-identity",
+            model: "claude-sonnet-5-5-low",
+            executablePath: "/fixture/native-cli",
+            executableFingerprint: "fixture-executable-digest")
+        let futureReset = ISO8601DateFormatter().string(from: self.now.addingTimeInterval(86400))
+        let unusedJSON = """
+        {"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+          {"buckets":[
+            {"id":"3p-weekly","remaining_fraction":1.0,"reset_time":"\(futureReset)"},
+            {"id":"3p-5h","remaining_fraction":1.0}
+          ]}
+        ]}}}
+        """
+        let unusedQuota = try NativeWarmupAntigravityQuotaParser.parse(
+            Data(unusedJSON.utf8), binding: binding, now: self.now)
+        #expect(unusedQuota.sessionUnstarted)
+        #expect(unusedQuota.session?.resetsAt == nil)
+        let exhaustedJSON = """
+        {"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[
+          {"buckets":[
+            {"id":"3p-weekly","remaining_fraction":0.0,"reset_time":"\(futureReset)"},
+            {"id":"3p-5h","remaining_fraction":1.0,"disabled":true}
+          ]}
+        ]}}}
+        """
+        let exhaustedQuota = try NativeWarmupAntigravityQuotaParser.parse(
+            Data(exhaustedJSON.utf8), binding: binding, now: self.now)
+        #expect(exhaustedQuota.sessionDisabled)
+        #expect(exhaustedQuota.weekly?.usedPercent == 100)
+        var record = try NativeWarmupFixture.record(binding, weekly: true)
+        let permit = try NativeWarmupPolicy.claim(
+            &record, current: binding, now: self.now, calendar: NativeWarmupFixture.calendar(), manual: true) { _ in }
+        #expect(exhaustedQuota.preflight(permit: permit, now: self.now) == .skippedExhausted)
     }
 }
 

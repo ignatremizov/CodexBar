@@ -15,13 +15,26 @@ extension CodexNamedAccountsModel {
         self.warmupKey(pool: pool, accountID: accountID).flatMap { self.document.warmups[$0] }
     }
 
-    func configureAntigravity(executable: String, credentialFile: String, gemini: String, thirdParty: String) {
+    static let defaultAgyGeminiModel = "gemini-4-hydrogen-low"
+    static let defaultAgyThirdPartyModel = "claude-sonnet-5-5-low"
+    static let defaultAgyArgonModel = "gemini-4-argon-low"
+
+    func configureAntigravity(
+        executable: String,
+        credentialFile: String,
+        gemini: String,
+        thirdParty: String,
+        argon: String? = nil)
+    {
         guard self.storageError == nil else { return }
         self.pauseWarmups(provider: .antigravity)
         self.document.agyExecutable = executable.trimmingCharacters(in: .whitespacesAndNewlines)
         self.document.agyCredentialFile = credentialFile.trimmingCharacters(in: .whitespacesAndNewlines)
         self.document.agyGeminiModel = gemini.trimmingCharacters(in: .whitespacesAndNewlines)
         self.document.agyThirdPartyModel = thirdParty.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let argon {
+            self.document.agyArgonModel = argon.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         _ = self.persist()
     }
 
@@ -248,7 +261,10 @@ extension CodexNamedAccountsModel {
         } catch {
             guard await self.cleanupMonitor(driver: driver, key: key) else { return }
             guard !Task.isCancelled, revision == self.warmupConfigurationRevisions[pool] else { return }
-            self.document.warmups[key]?.status = .preflightFailed
+            // Keep a paused pool's original failure or uncertain-attempt reason intact.
+            if self.document.warmups[key]?.paused != true {
+                self.document.warmups[key]?.status = .preflightFailed
+            }
             self.warmupNotice = Self.warmupErrorText(error)
             _ = self.persist()
         }
@@ -269,7 +285,7 @@ extension CodexNamedAccountsModel {
     }
 
     static func warmupPools(provider: NativeWarmupProvider) -> [NativeWarmupPool] {
-        provider == .codex ? [.codex] : [.gemini, .thirdParty]
+        provider == .codex ? [.codex] : [.gemini, .geminiArgon, .thirdParty]
     }
 
     private func cleanupMonitor(driver: any NativeWarmupDriver, key: String) async -> Bool {
@@ -297,7 +313,7 @@ extension CodexNamedAccountsModel {
             }
         }
         if self.runtimeProviders.contains(.antigravity) {
-            for pool in [NativeWarmupPool.gemini, .thirdParty] {
+            for pool in [NativeWarmupPool.gemini, .geminiArgon, .thirdParty] {
                 if let selection = try? self
                     .warmupSelection(pool: pool, accountID: nil) { selections.append(selection) }
             }
@@ -321,11 +337,17 @@ extension CodexNamedAccountsModel {
         }
         let file = self.document.agyCredentialFile
         guard file.hasPrefix("/") else { throw NativeWarmupError.unsupportedKeychainCredentials }
+        let model = switch pool {
+        case .gemini: self.document.agyGeminiModel
+        case .geminiArgon: self.document.agyArgonModel
+        case .thirdParty: self.document.agyThirdPartyModel
+        case .codex: self.document.codexModel
+        }
         return NativeWarmupSelection(
             pool: pool,
             account: nil,
             executable: self.document.agyExecutable,
-            model: pool == .gemini ? self.document.agyGeminiModel : self.document.agyThirdPartyModel,
+            model: model,
             credentialFile: URL(fileURLWithPath: file),
             temporaryRoot: self.temporaryRoot)
     }

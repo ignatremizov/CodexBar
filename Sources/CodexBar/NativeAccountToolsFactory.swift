@@ -83,9 +83,14 @@ enum NativeAccountToolsFactory {
         if value.hasPrefix("/"), CodexCredentialFileAccess.permits(URL(fileURLWithPath: value)),
            FileManager.default.isExecutableFile(atPath: value) { return value }
         guard !value.contains("/") else { throw CodexAccountActivityError.launchFailed }
-        for directory in ((environment["PATH"] ?? "/usr/bin:/bin") + ":/usr/local/bin:/opt/homebrew/bin")
-            .split(separator: ":") where directory.hasPrefix("/")
-        {
+        let homeLocalBin = environment["HOME"].flatMap { $0.hasPrefix("/") ? "\($0)/.local/bin" : nil }
+        let searchPath = [
+            environment["PATH"] ?? "/usr/bin:/bin",
+            homeLocalBin,
+            "/usr/local/bin",
+            "/opt/homebrew/bin",
+        ].compactMap(\.self).joined(separator: ":")
+        for directory in searchPath.split(separator: ":") where directory.hasPrefix("/") {
             let url = URL(fileURLWithPath: String(directory), isDirectory: true).appendingPathComponent(value)
             if CodexCredentialFileAccess.permits(url), FileManager.default.isExecutableFile(atPath: url.path) {
                 return url.path

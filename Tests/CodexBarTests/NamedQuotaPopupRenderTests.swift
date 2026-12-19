@@ -83,13 +83,16 @@ struct NamedQuotaPopupRenderTests {
         #expect(presentation.cards[4].paceLines.isEmpty)
         #expect(!presentation.cards[4].creditLines.isEmpty)
         #expect(presentation.cards[1].paceLines.first?.text.contains("runs out in 2d 8h") == true)
-        for (name, size) in [
-            ("quota-popup-seven-accounts", presentation.desiredSize),
-            ("quota-popup-small-screen", CGSize(width: 324, height: 484)),
+        let combined = QuotaPopupFixture.combinedPresentation()
+        for (name, targetPresentation, size) in [
+            ("quota-popup-seven-accounts", presentation, presentation.desiredSize),
+            ("quota-popup-small-screen", presentation, CGSize(width: 324, height: 484)),
+            ("quota-popup-codex-antigravity", combined, combined.desiredSize(availableWidth: 1440)),
+            ("quota-popup-codex-antigravity-narrow", combined, CGSize(width: 340, height: 540)),
         ] {
             let view = NamedQuotaPopupView(
-                presentation: presentation,
-                fixtureLabel: "FIXTURE ONLY · Quota remaining · 7 synthetic accounts",
+                presentation: targetPresentation,
+                fixtureLabel: "FIXTURE ONLY · Quota remaining · synthetic accounts",
                 select: { _ in },
                 check: { _ in },
                 checkAll: {},

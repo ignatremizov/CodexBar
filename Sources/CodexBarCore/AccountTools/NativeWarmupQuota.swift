@@ -4,10 +4,25 @@ import Foundation
 public struct NativeWarmupQuota: Sendable {
     public let binding: NativeWarmupBinding
     public let usage: UsageSnapshot
+    public let sessionDisabled: Bool
+    public let weeklyUnstarted: Bool
+    public let sessionUnstarted: Bool
+    public let separateArgonPresent: Bool
 
-    public init(binding: NativeWarmupBinding, usage: UsageSnapshot) {
+    public init(
+        binding: NativeWarmupBinding,
+        usage: UsageSnapshot,
+        sessionDisabled: Bool = false,
+        weeklyUnstarted: Bool = false,
+        sessionUnstarted: Bool = false,
+        separateArgonPresent: Bool = true)
+    {
         self.binding = binding
         self.usage = usage
+        self.sessionDisabled = sessionDisabled
+        self.weeklyUnstarted = weeklyUnstarted
+        self.sessionUnstarted = sessionUnstarted
+        self.separateArgonPresent = separateArgonPresent
     }
 
     public init(binding: NativeWarmupBinding, quota: CodexNamedQuota) {
@@ -33,15 +48,26 @@ public struct NativeWarmupQuota: Sendable {
 
     public func isFresh(at now: Date) -> Bool {
         let age = now.timeIntervalSince(self.usage.updatedAt)
-        guard age >= 0, age <= 60, self.weekly != nil, !self.windows.isEmpty,
+        guard age >= 0, age <= 60, let weekly = self.weekly, !self.windows.isEmpty,
               !(self.usage.extraRateWindows ?? []).contains(where: { !$0.usageKnown })
         else { return false }
-        if self.binding.provider == .antigravity, self.session == nil { return false }
+        if self.binding.provider == .antigravity, self.binding.pool.supportsDailySchedule {
+            if self.session == nil {
+                guard self.sessionDisabled, weekly.usedPercent.isFinite, weekly.usedPercent >= 100 else {
+                    return false
+                }
+            }
+        }
         return self.windows.allSatisfy { window in
             guard !window.isSyntheticPlaceholder, window.usedPercent.isFinite,
                   (0...100).contains(window.usedPercent),
-                  let minutes = window.windowMinutes, minutes > 0,
-                  let reset = window.resetsAt, reset.timeIntervalSince1970.isFinite,
+                  let minutes = window.windowMinutes, minutes > 0
+            else { return false }
+            let isUnstarted = (minutes == 10080 && self.weeklyUnstarted) || (minutes == 300 && self.sessionUnstarted)
+            if isUnstarted {
+                return window.usedPercent == 0 && window.resetsAt == nil
+            }
+            guard let reset = window.resetsAt, reset.timeIntervalSince1970.isFinite,
                   reset.timeIntervalSince1970 > 0,
                   reset <= now.addingTimeInterval(Double(minutes) * 60 + 3600)
             else { return false }
@@ -50,27 +76,35 @@ public struct NativeWarmupQuota: Sendable {
     }
 
     public func preflight(permit: NativeWarmupPermit, now: Date) -> NativeWarmupStatus? {
-        guard self.binding == permit.binding, self.isFresh(at: now) else { return .quotaUnknown }
-        if self.windows.contains(where: { $0.usedPercent >= 100 }) { return .skippedExhausted }
+        guard self.binding == permit.binding else { return .quotaUnknown }
+        if self.binding.pool == .geminiArgon, !self.separateArgonPresent { return .quotaUnknown }
+        guard self.isFresh(at: now) else { return .quotaUnknown }
+        if self.sessionDisabled || self.windows.contains(where: { $0.usedPercent >= 100 }) { return .skippedExhausted }
         if self.binding.provider == .codex || permit.occurrence.kind == .weekly {
             guard self.weekly?.usedPercent == 0 else { return .skippedActive }
         }
-        if self.binding.provider == .antigravity, permit.occurrence.kind != .weekly {
+        if self.binding.provider == .antigravity, self.binding.pool.supportsDailySchedule,
+           permit.occurrence.kind != .weekly
+        {
             if let previous = permit.previousSessionReset, previous > now { return .skippedActive }
-            guard let session = self.session, session.usedPercent == 0, let reset = session.resetsAt,
-                  abs(reset.timeIntervalSince(now) - NativeWarmupPolicy.session) <= 120
-            else { return .skippedActive }
+            guard let session = self.session, session.usedPercent == 0 else { return .skippedActive }
+            if !self.sessionUnstarted {
+                guard let reset = session.resetsAt,
+                      abs(reset.timeIntervalSince(now) - NativeWarmupPolicy.session) <= 120
+                else { return .skippedActive }
+            }
         }
         return nil
     }
 
     public func verifies(permit: NativeWarmupPermit, sentAt: Date, now: Date) -> Bool {
         guard self.binding == permit.binding, self.isFresh(at: now),
+              !self.sessionDisabled, !self.weeklyUnstarted, !self.sessionUnstarted,
               self.usage.updatedAt >= sentAt, let reset = self.weekly?.resetsAt, reset > now
         else { return false }
         if permit.occurrence.kind == .weekly, let baseline = permit.occurrence.reset,
            reset <= baseline.addingTimeInterval(NativeWarmupPolicy.grace) { return false }
-        if self.binding.provider == .antigravity {
+        if self.binding.provider == .antigravity, self.binding.pool.supportsDailySchedule {
             guard let sessionReset = self.session?.resetsAt, sessionReset > now else { return false }
             if permit.occurrence.kind == .daily || permit.occurrence.kind == .followup {
                 return abs(sessionReset.timeIntervalSince(sentAt) - NativeWarmupPolicy.session) <= 120
@@ -103,29 +137,74 @@ public enum NativeWarmupAntigravityQuotaParser {
               report.status == "SUCCESS", report.num_turns == 0,
               report.command.name == "usage", report.command.data.groups.count <= 16
         else { throw NativeWarmupError.invalidQuota }
-        let prefix = binding.pool == .gemini ? "gemini" : "3p"
-        var buckets: [String: RateWindow] = [:]
+        let supportedIDs = [
+            "gemini-weekly", "gemini-5h", "gemini-argon-wtu-weekly", "3p-weekly", "3p-5h",
+        ]
+        var buckets: [String: (window: RateWindow, unstarted: Bool)] = [:]
+        var disabledIDs = Set<String>()
         var seen = Set<String>()
         for group in report.command.data.groups {
             guard group.buckets.count <= 32 else { throw NativeWarmupError.invalidQuota }
             for bucket in group.buckets {
-                guard ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"].contains(bucket.id) else { continue }
+                guard supportedIDs.contains(bucket.id) else { continue }
                 guard seen.insert(bucket.id).inserted else { throw NativeWarmupError.invalidQuota }
-                guard bucket.disabled != true, let fraction = bucket.remaining_fraction,
-                      fraction.isFinite, (0...1).contains(fraction),
-                      let text = bucket.reset_time, let reset = self.date(text)
+                if bucket.disabled == true {
+                    disabledIDs.insert(bucket.id)
+                    continue
+                }
+                guard let fraction = bucket.remaining_fraction,
+                      fraction.isFinite, (0...1).contains(fraction)
                 else { continue }
-                buckets[bucket.id] = RateWindow(
-                    usedPercent: (1 - fraction) * 100,
-                    windowMinutes: bucket.id.hasSuffix("weekly") ? 10080 : 300,
-                    resetsAt: reset,
-                    resetDescription: nil)
+                let reportedReset = bucket.reset_time.flatMap { self.date($0) }
+                // agy 1.5.18 reports epoch zero; agy 1.5.28+ omits reset_time on unstarted full windows.
+                let unstarted = fraction == 1 && (
+                    bucket.reset_time == nil || reportedReset?.timeIntervalSince1970 == 0)
+                if !unstarted {
+                    guard let reportedReset, reportedReset.timeIntervalSince1970 > 0 else { continue }
+                }
+                let reset = unstarted ? nil : reportedReset
+                buckets[bucket.id] = (
+                    RateWindow(
+                        usedPercent: (1 - fraction) * 100,
+                        windowMinutes: bucket.id.hasSuffix("weekly") ? 10080 : 300,
+                        resetsAt: reset,
+                        resetDescription: unstarted ? "Quota available · timer starts on use" : nil),
+                    unstarted)
             }
         }
-        let quota = NativeWarmupQuota(binding: binding, usage: UsageSnapshot(
-            primary: buckets["\(prefix)-5h"],
-            secondary: buckets["\(prefix)-weekly"],
-            updatedAt: now))
+        let separateArgonPresent = seen.contains("gemini-argon-wtu-weekly")
+        if binding.pool == .geminiArgon, !separateArgonPresent {
+            // Standalone Argon bucket was merged into shared Gemini: return valid missing-pool marker
+            // so weekly monitoring suspends the obsolete schedule instead of treating it as a failure.
+            return NativeWarmupQuota(
+                binding: binding,
+                usage: UsageSnapshot(primary: nil, secondary: nil, updatedAt: now),
+                separateArgonPresent: false)
+        }
+        let weeklyID = switch binding.pool {
+        case .gemini: "gemini-weekly"
+        case .geminiArgon: "gemini-argon-wtu-weekly"
+        case .thirdParty: "3p-weekly"
+        case .codex: ""
+        }
+        let sessionID = switch binding.pool {
+        case .gemini: "gemini-5h"
+        case .thirdParty: "3p-5h"
+        case .geminiArgon, .codex: ""
+        }
+        let weekly = buckets[weeklyID]
+        let session = buckets[sessionID]
+        let sessionDisabled = !sessionID.isEmpty && disabledIDs.contains(sessionID)
+        let quota = NativeWarmupQuota(
+            binding: binding,
+            usage: UsageSnapshot(
+                primary: session?.window,
+                secondary: weekly?.window,
+                updatedAt: now),
+            sessionDisabled: sessionDisabled,
+            weeklyUnstarted: weekly?.unstarted ?? false,
+            sessionUnstarted: session?.unstarted ?? false,
+            separateArgonPresent: separateArgonPresent)
         guard quota.isFresh(at: now) else { throw NativeWarmupError.invalidQuota }
         return quota
     }

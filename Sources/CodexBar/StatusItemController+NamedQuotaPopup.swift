@@ -49,15 +49,23 @@ extension StatusItemController {
         if self.namedQuotaPopup == nil {
             self.namedQuotaPopup = NamedQuotaPopupController(content: NamedQuotaPopupModelView(
                 model: model,
+                usageStore: self.store,
                 settingsStore: self.settings,
+                refreshAntigravity: { [weak self] in await self?.refreshNamedQuotaAntigravity() },
                 refreshProviders: { [weak self] in await self?.refreshNamedQuotaProviders() },
                 details: { [weak self] in self?.showNamedQuotaDetails() },
                 settings: { [weak self] in self?.showNamedQuotaSettings() },
                 close: { [weak self] in self?.namedQuotaPopup?.hide() },
                 quit: { [weak self] in self?.quit() }))
         }
+        let antigravity: NamedQuotaPopupAntigravityInput? = self.store.isEnabled(.antigravity) ?
+            NamedQuotaPopupAntigravityInput(
+                snapshot: self.store.snapshot(for: .antigravity),
+                error: self.store.error(for: .antigravity),
+                refreshing: self.store.refreshingProviders.contains(.antigravity)) : nil
         let projection = NamedQuotaPopupPresentation(
             model: model,
+            antigravity: antigravity,
             hidePersonalInfo: self.settings.hidePersonalInfo,
             showUsed: self.settings.usageBarsShowUsed,
             showPace: self.settings.paceVisible,
@@ -66,7 +74,15 @@ extension StatusItemController {
         self.namedQuotaPopup?.toggle(
             anchor: window.convertToScreen(sender.convert(sender.bounds, to: nil)),
             screen: screen,
-            desired: projection.desiredSize)
+            desired: projection.desiredSize(availableWidth: screen.visibleFrame.width))
+    }
+
+    private func refreshNamedQuotaAntigravity() async {
+        guard !Task.isCancelled, !self.hasPreparedForAppShutdown, self.store.isEnabled(.antigravity) else { return }
+        await self.performStoreRefresh(
+            for: .antigravity,
+            refreshOpenMenusWhenComplete: false,
+            interaction: .userInitiated)
     }
 
     @objc func showNamedQuotaSettings() {

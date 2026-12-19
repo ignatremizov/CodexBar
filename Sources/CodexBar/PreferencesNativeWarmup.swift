@@ -18,13 +18,26 @@ struct PreferencesAntigravityWarmupSection: View {
             Text("Keychain-only agy sign-in is not supported here. Supply a native file with a currently valid " +
                 "access token; renew it only with its owning CLI.")
                 .font(.footnote).foregroundStyle(.secondary)
-            TextField("Gemini pool model", text: Binding(
-                get: { self.model.document.agyGeminiModel },
-                set: { self.configure(gemini: $0) }))
+            TextField(
+                "Gemini pool model",
+                text: Binding(
+                    get: { self.model.document.agyGeminiModel },
+                    set: { self.configure(gemini: $0) }),
+                prompt: Text(CodexNamedAccountsModel.defaultAgyGeminiModel))
             NativeWarmupControls(model: self.model, pool: .gemini, accountID: nil)
-            TextField("Claude/GPT pool model", text: Binding(
-                get: { self.model.document.agyThirdPartyModel },
-                set: { self.configure(thirdParty: $0) }))
+            TextField(
+                "Gemini 4 Argon pool model",
+                text: Binding(
+                    get: { self.model.document.agyArgonModel },
+                    set: { self.configure(argon: $0) }),
+                prompt: Text(CodexNamedAccountsModel.defaultAgyArgonModel))
+            NativeWarmupControls(model: self.model, pool: .geminiArgon, accountID: nil)
+            TextField(
+                "Claude/GPT pool model",
+                text: Binding(
+                    get: { self.model.document.agyThirdPartyModel },
+                    set: { self.configure(thirdParty: $0) }),
+                prompt: Text(CodexNamedAccountsModel.defaultAgyThirdPartyModel))
             NativeWarmupControls(model: self.model, pool: .thirdParty, accountID: nil)
         }
     }
@@ -33,13 +46,15 @@ struct PreferencesAntigravityWarmupSection: View {
         executable: String? = nil,
         credentialFile: String? = nil,
         gemini: String? = nil,
-        thirdParty: String? = nil)
+        thirdParty: String? = nil,
+        argon: String? = nil)
     {
         self.model.configureAntigravity(
             executable: executable ?? self.model.document.agyExecutable,
             credentialFile: credentialFile ?? self.model.document.agyCredentialFile,
             gemini: gemini ?? self.model.document.agyGeminiModel,
-            thirdParty: thirdParty ?? self.model.document.agyThirdPartyModel)
+            thirdParty: thirdParty ?? self.model.document.agyThirdPartyModel,
+            argon: argon ?? self.model.document.agyArgonModel)
     }
 }
 
@@ -59,6 +74,7 @@ struct NativeWarmupControls: View {
         switch self.pool {
         case .codex: "Selected account warm-up"
         case .gemini: "Gemini pool warm-up"
+        case .geminiArgon: "Gemini 4 Argon pool warm-up"
         case .thirdParty: "Claude/GPT pool warm-up"
         }
     }
@@ -70,6 +86,7 @@ struct NativeWarmupControls: View {
             !self.model.document.codexModel.isEmpty &&
                 self.model.rows.contains(where: { $0.id == self.accountID && $0.account.identityKey != nil })
         case .gemini: !self.model.document.agyGeminiModel.isEmpty && !self.model.document.agyCredentialFile.isEmpty
+        case .geminiArgon: !self.model.document.agyArgonModel.isEmpty && !self.model.document.agyCredentialFile.isEmpty
         case .thirdParty:
             !self.model.document.agyThirdPartyModel.isEmpty && !self.model.document.agyCredentialFile.isEmpty
         }
@@ -79,7 +96,7 @@ struct NativeWarmupControls: View {
         DisclosureGroup(self.title) {
             VStack(alignment: .leading, spacing: 8) {
                 Toggle("After an observed weekly reset", isOn: self.$draft.weeklyEnabled)
-                if self.pool != .codex {
+                if self.pool.supportsDailySchedule {
                     Toggle("Daily morning warm-up", isOn: self.$draft.dailyEnabled)
                     HStack {
                         Text("Local time (HH:mm)")
@@ -107,6 +124,13 @@ struct NativeWarmupControls: View {
                 if self.record?.paused == true {
                     Text("Paused. Review the account, executable and model, then confirm again.")
                         .font(.caption).foregroundStyle(.orange)
+                }
+                if self.record?.poolMissing == true {
+                    Text("Separate Argon quota no longer reported; standalone schedule inactive.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let lastPing = NamedQuotaWarmupPresentation.lastPingText(record: self.record, calendar: .current) {
+                    Text(lastPing).font(.caption).foregroundStyle(.secondary)
                 }
                 if let reset = self.record?.observedWeeklyReset, self.record?.preferences.weeklyEnabled == true {
                     HStack {

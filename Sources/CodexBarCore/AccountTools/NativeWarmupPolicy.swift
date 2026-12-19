@@ -8,7 +8,21 @@ public enum NativeWarmupProvider: String, Codable, Sendable {
 public enum NativeWarmupPool: String, Codable, Sendable {
     case codex
     case gemini
+    case geminiArgon
     case thirdParty
+
+    public var supportsDailySchedule: Bool {
+        self == .gemini || self == .thirdParty
+    }
+
+    public var displayName: String {
+        switch self {
+        case .codex: "Codex"
+        case .gemini: "Gemini"
+        case .geminiArgon: "Gemini 4 Argon"
+        case .thirdParty: "Claude/GPT"
+        }
+    }
 }
 
 /// Consent covers a particular identity, model and executable, not merely a filename.
@@ -44,7 +58,12 @@ public struct NativeWarmupBinding: Codable, Equatable, Sendable {
         else { return false }
         switch (self.provider, self.pool) {
         case (.codex, .codex): return true
-        case (.antigravity, .gemini): return self.model.hasPrefix("gemini-")
+        case (.antigravity, .gemini):
+            return self.model.hasPrefix("gemini-") && !self.model.lowercased().contains("argon")
+        case (.antigravity, .geminiArgon):
+            return self.model.range(
+                of: #"^gemini-4-argon(?:-(?:low|medium|high))?$"#,
+                options: .regularExpression) != nil
         case (.antigravity, .thirdParty):
             return self.model.hasPrefix("claude-") || self.model.hasPrefix("gpt-")
         default: return false
@@ -92,8 +111,32 @@ public struct NativeWarmupRecord: Codable, Sendable {
     public var verifiedSessionReset: Date?
     public var inFlight: NativeWarmupOccurrence?
     public var status: NativeWarmupStatus = .off
+    /// Additive/optional confirmed send history and obsolete-pool flag so version-1 records decode unchanged.
+    public var lastSuccessAt: Date?
+    public var lastSuccessKind: NativeWarmupKind?
+    public var poolMissing = false
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.binding = try container.decodeIfPresent(NativeWarmupBinding.self, forKey: .binding)
+        self.preferences = try container.decodeIfPresent(NativeWarmupPreferences.self, forKey: .preferences)
+            ?? NativeWarmupPreferences()
+        self.paused = try container.decodeIfPresent(Bool.self, forKey: .paused) ?? false
+        self.observedWeeklyReset = try container.decodeIfPresent(Date.self, forKey: .observedWeeklyReset)
+        self.claimedWeeklyReset = try container.decodeIfPresent(Date.self, forKey: .claimedWeeklyReset)
+        self.lastAttemptAt = try container.decodeIfPresent(Date.self, forKey: .lastAttemptAt)
+        self.handledLocalDay = try container.decodeIfPresent(String.self, forKey: .handledLocalDay)
+        self.verifiedMorningReset = try container.decodeIfPresent(Date.self, forKey: .verifiedMorningReset)
+        self.claimedFollowupReset = try container.decodeIfPresent(Date.self, forKey: .claimedFollowupReset)
+        self.verifiedSessionReset = try container.decodeIfPresent(Date.self, forKey: .verifiedSessionReset)
+        self.inFlight = try container.decodeIfPresent(NativeWarmupOccurrence.self, forKey: .inFlight)
+        self.status = try container.decodeIfPresent(NativeWarmupStatus.self, forKey: .status) ?? .off
+        self.lastSuccessAt = try container.decodeIfPresent(Date.self, forKey: .lastSuccessAt)
+        self.lastSuccessKind = try container.decodeIfPresent(NativeWarmupKind.self, forKey: .lastSuccessKind)
+        self.poolMissing = try container.decodeIfPresent(Bool.self, forKey: .poolMissing) ?? false
+    }
 }
 
 /// Fixed messages only. No subprocess diagnostics, identity, token, or credential path is persisted.
@@ -170,13 +213,14 @@ public enum NativeWarmupPolicy {
         }
         record.binding = binding
         record.preferences = preferences
-        if binding.provider == .codex {
+        if !binding.pool.supportsDailySchedule {
             record.preferences.dailyEnabled = false
             record.preferences.followupEnabled = false
         } else if !preferences.dailyEnabled {
             record.preferences.followupEnabled = false
         }
         record.paused = false
+        record.poolMissing = false
         record.status = .ready
     }
 
@@ -198,8 +242,15 @@ public enum NativeWarmupPolicy {
         quota: NativeWarmupQuota,
         now: Date)
     {
-        guard record.inFlight == nil, record.binding == quota.binding,
-              quota.isFresh(at: now), let weekly = quota.weekly, let reset = weekly.resetsAt,
+        guard record.inFlight == nil, record.binding == quota.binding else { return }
+        if quota.binding.pool == .geminiArgon {
+            record.poolMissing = !quota.separateArgonPresent
+            if record.poolMissing {
+                return
+            }
+        }
+        guard quota.isFresh(at: now), let weekly = quota.weekly else { return }
+        guard let reset = weekly.resetsAt,
               reset <= now.addingTimeInterval(self.week + 3600)
         else { return }
         if let baseline = record.observedWeeklyReset, baseline <= now,
@@ -220,10 +271,10 @@ public enum NativeWarmupPolicy {
         now: Date,
         calendar: Calendar) -> NativeWarmupOccurrence?
     {
-        guard current.isValid, record.binding == current, !record.paused, record.inFlight == nil,
+        guard current.isValid, record.binding == current, !record.paused, !record.poolMissing, record.inFlight == nil,
               record.lastAttemptAt.map({ now.timeIntervalSince($0) >= self.grace }) ?? true
         else { return nil }
-        if current.provider == .antigravity, record.preferences.dailyEnabled {
+        if current.provider == .antigravity, current.pool.supportsDailySchedule, record.preferences.dailyEnabled {
             let day = self.dayKey(now, calendar: calendar)
             if record.handledLocalDay.map({ $0 < day }) ?? true,
                let target = self.dailyTarget(time: record.preferences.dailyTime, day: now, calendar: calendar),
@@ -325,8 +376,13 @@ public enum NativeWarmupPolicy {
         record.status = outcome.status
         record.paused = record.paused || outcome.mustPause
         if let quota = outcome.verifiedQuota {
+            record.poolMissing = false
             record.observedWeeklyReset = quota.weekly?.resetsAt
             record.verifiedSessionReset = quota.session?.resetsAt
+            if outcome.status == .verified {
+                record.lastSuccessAt = quota.usage.updatedAt
+                record.lastSuccessKind = permit.occurrence.kind
+            }
             // A manual/weekly/follow-up send cannot arm another follow-up.
             if permit.occurrence.kind == .daily {
                 record.verifiedMorningReset = quota.session?.resetsAt

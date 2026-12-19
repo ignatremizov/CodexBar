@@ -27,8 +27,12 @@ struct PreferencesNamedAccountsSection: View {
                     NamedAccountCard(
                         row: row,
                         title: self.model.document.showFileNames && !self.hidePersonalInfo ?
-                            row.account.fileName : "Account \(index + 1)",
+                            row.account.displayLabel : "Account \(index + 1)",
                         selected: row.id == self.model.selectedID,
+                        canMoveUp: index > 0 && self.model.storageError == nil,
+                        canMoveDown: index + 1 < self.model.rows.count && self.model.storageError == nil,
+                        moveUp: { self.model.moveAccount(fileName: row.account.fileName, offset: -1) },
+                        moveDown: { self.model.moveAccount(fileName: row.account.fileName, offset: 1) },
                         checkQuota: { Task { await self.model.refreshQuota(id: row.id) } },
                         checkActivity: { Task { await self.model.refreshActivity(id: row.id) } })
                 }
@@ -57,7 +61,7 @@ struct PreferencesNamedAccountsSection: View {
                 Text("None").tag("")
                 ForEach(Array(self.model.rows.enumerated()), id: \.element.id) { index, row in
                     Text(self.model.document.showFileNames && !self.hidePersonalInfo ?
-                        row.account.fileName : "Account \(index + 1)").tag(row.id)
+                        row.account.displayLabel : "Account \(index + 1)").tag(row.id)
                 }
             }
             HStack {
@@ -92,6 +96,10 @@ private struct NamedAccountCard: View {
     let row: CodexNamedAccountsModel.Row
     let title: String
     let selected: Bool
+    let canMoveUp: Bool
+    let canMoveDown: Bool
+    let moveUp: () -> Void
+    let moveDown: () -> Void
     let checkQuota: () -> Void
     let checkActivity: () -> Void
 
@@ -141,14 +149,30 @@ private struct NamedAccountCard: View {
             }.padding(.vertical, 6)
         } label: {
             HStack {
+                let plan = CodexPlanStyle(plan: self.row.quota?.plan)
                 Text(self.title)
-                if self.selected { Text("Selected").font(.caption).foregroundStyle(.secondary) }
+                if let label = plan.label {
+                    Text(label).font(.caption).foregroundStyle(.secondary)
+                }
+                if self.selected { Text("Selected").font(.caption).foregroundStyle(.blue) }
                 Spacer()
                 if self.row.quotaError != nil {
                     Text("Stale").font(.caption).foregroundStyle(.orange)
                 } else if self.row.restored {
                     Text("Cached").font(.caption).foregroundStyle(.secondary)
                 }
+                Button(action: self.moveUp) {
+                    Image(systemName: "arrow.up")
+                }
+                .buttonStyle(.borderless)
+                .disabled(!self.canMoveUp)
+                .help("Move account up in display order")
+                Button(action: self.moveDown) {
+                    Image(systemName: "arrow.down")
+                }
+                .buttonStyle(.borderless)
+                .disabled(!self.canMoveDown)
+                .help("Move account down in display order")
             }
         }
     }

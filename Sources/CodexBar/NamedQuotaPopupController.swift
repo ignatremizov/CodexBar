@@ -1,4 +1,5 @@
 import AppKit
+import CodexBarCore
 import SwiftUI
 
 /// One non-modal panel for its entire lifetime. Observation updates only the hosted view:
@@ -99,6 +100,7 @@ final class NamedQuotaPopupController {
     }
 
     private func dismissOutsideClick() {
+        guard NSApp.modalWindow == nil else { return }
         if NamedQuotaPopupRouting.dismissesClick(
             point: NSEvent.mouseLocation,
             panel: self.panel.frame,
@@ -123,7 +125,9 @@ private final class QuotaPanel: NSPanel {
 /// and the production panel is otherwise identical.
 struct NamedQuotaPopupModelView: View {
     @Bindable var model: CodexNamedAccountsModel
+    @Bindable var usageStore: UsageStore
     @Bindable var settingsStore: SettingsStore
+    let refreshAntigravity: @MainActor () async -> Void
     let refreshProviders: @MainActor () async -> Void
     let details: () -> Void
     let settings: () -> Void
@@ -131,11 +135,20 @@ struct NamedQuotaPopupModelView: View {
     let quit: () -> Void
     @State private var refreshing = false
 
+    private var antigravityInput: NamedQuotaPopupAntigravityInput? {
+        guard self.usageStore.isEnabled(.antigravity) else { return nil }
+        return NamedQuotaPopupAntigravityInput(
+            snapshot: self.usageStore.snapshot(for: .antigravity),
+            error: self.usageStore.error(for: .antigravity),
+            refreshing: self.usageStore.refreshingProviders.contains(.antigravity))
+    }
+
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { context in
             NamedQuotaPopupView(
                 presentation: NamedQuotaPopupPresentation(
                     model: self.model,
+                    antigravity: self.antigravityInput,
                     hidePersonalInfo: self.settingsStore.hidePersonalInfo,
                     showUsed: self.settingsStore.usageBarsShowUsed,
                     showPace: self.settingsStore.paceVisible,
@@ -144,6 +157,14 @@ struct NamedQuotaPopupModelView: View {
                 select: { self.model.select($0) },
                 check: { id in Task { await self.model.refreshQuota(id: id) } },
                 checkAll: { Task { await self.model.checkAll(activity: false) } },
+                refreshAntigravity: { Task { await self.refreshAntigravity() } },
+                pingWarmup: { control, title in self.handlePing(control: control, title: title) },
+                toggleWarmup: { control, title, enabled in
+                    self.handleToggle(control: control, title: title, enabled: enabled)
+                },
+                toggleFollowup: { control, title, enabled in
+                    self.handleFollowup(control: control, title: title, enabled: enabled)
+                },
                 refresh: {
                     guard !self.refreshing else { return }
                     self.refreshing = true
@@ -158,5 +179,133 @@ struct NamedQuotaPopupModelView: View {
                 quit: self.quit,
                 refreshing: self.refreshing)
         }
+    }
+
+    private func handlePing(control: NamedQuotaPopupWarmupControl, title: String) {
+        guard control.pool == .codex else {
+            let modelName = self.configuredModel(for: control.pool)
+            self.confirmAndPingAntigravity(pool: control.pool, modelName: modelName)
+            return
+        }
+        let message = """
+        Send one ephemeral ping to \(title)?
+
+        This uses quota and may start its next usage window. No rollout is saved. \
+        The active account is not switched.
+        """
+        guard Self.confirm(title: "Send a quota-consuming ping?", message: message, confirmLabel: "Send ping") else {
+            return
+        }
+        self.model.ping(pool: .codex, accountID: control.accountID)
+    }
+
+    private func confirmAndPingAntigravity(pool: NativeWarmupPool, modelName: String) {
+        let message = """
+        Send one ping using the agy CLI credential file and \(modelName)?
+
+        This uses Antigravity quota. The model runs in a temporary profile with paid AI credits disabled.
+        """
+        guard Self.confirm(title: "Send a quota-consuming ping?", message: message, confirmLabel: "Send ping") else {
+            return
+        }
+        self.model.ping(pool: pool, accountID: nil)
+    }
+
+    private func handleToggle(control: NamedQuotaPopupWarmupControl, title: String, enabled: Bool) {
+        var next = self.model.warmupRecord(pool: control.pool, accountID: control.accountID)?.preferences
+            ?? NativeWarmupPreferences()
+        if control.isMorning {
+            next.dailyEnabled = enabled
+            if !enabled { next.followupEnabled = false }
+        } else {
+            next.weeklyEnabled = enabled
+        }
+        if !enabled {
+            if !next.weeklyEnabled, !next.dailyEnabled, !next.followupEnabled {
+                self.model.disableWarmups(pool: control.pool, accountID: control.accountID)
+            } else {
+                Task {
+                    await self.model.confirmWarmup(
+                        pool: control.pool, accountID: control.accountID, preferences: next)
+                }
+            }
+            return
+        }
+        let alertTitle = control.isMorning ? "Enable daily five-hour warm-up?" : "Enable automatic post-reset ping?"
+        let message = Self.enableMessage(control: control, title: title, dailyTime: next.dailyTime)
+        guard Self.confirm(title: alertTitle, message: message, confirmLabel: "Enable") else { return }
+        Task {
+            await self.model.confirmWarmup(pool: control.pool, accountID: control.accountID, preferences: next)
+        }
+    }
+
+    private static func enableMessage(
+        control: NamedQuotaPopupWarmupControl,
+        title: String,
+        dailyTime: String) -> String
+    {
+        if control.pool == .codex {
+            return """
+            Automatically send one ephemeral ping to \(title) shortly after each known weekly reset?
+
+            This consumes quota and starts the next usage window. No rollout is saved, \
+            and an uncertain or failed attempt is not automatically retried.
+            """
+        }
+        if control.isMorning {
+            return """
+            Send one daily ping to the \(control.pool.displayName) pool at \(dailyTime) local time, \
+            using the native agy credential file?
+
+            Targets a reset about five hours later. Skips an already-running five-hour window, \
+            unknown or exhausted quota, and sends at most once per day. No catch-up more than ten minutes late. \
+            Uses quota, with paid AI credits disabled. Weekly Auto is separate.
+            """
+        }
+        return """
+        Automatically ping the \(control.pool.displayName) pool after its weekly reset, \
+        using the native agy credential file?
+
+        Checks quota hourly and sends one ping when a fresh weekly window is observed. \
+        Uses quota, not paid AI credits. An uncertain sent attempt is not retried.
+        """
+    }
+
+    private func handleFollowup(control: NamedQuotaPopupWarmupControl, title _: String, enabled: Bool) {
+        var next = self.model.warmupRecord(pool: control.pool, accountID: nil)?.preferences ?? NativeWarmupPreferences()
+        next.followupEnabled = enabled
+        if enabled {
+            let message = "Send one additional agy ping after the morning warm-up's confirmed five-hour reset?\n\n" +
+                "Normally about 11:31 after a 06:30 start. Uses the actual reset plus one minute. " +
+                "Skips a missing morning ping, active or exhausted quota, and checks more than ten minutes late. " +
+                "Uses quota, with paid AI credits disabled. Does not repeat every five hours."
+            guard Self.confirm(
+                title: "Enable one morning-reset follow-up?",
+                message: message,
+                confirmLabel: "Enable")
+            else { return }
+        }
+        Task {
+            await self.model.confirmWarmup(pool: control.pool, accountID: nil, preferences: next)
+        }
+    }
+
+    private func configuredModel(for pool: NativeWarmupPool) -> String {
+        switch pool {
+        case .gemini: self.model.document.agyGeminiModel
+        case .geminiArgon: self.model.document.agyArgonModel
+        case .thirdParty: self.model.document.agyThirdPartyModel
+        case .codex: self.model.document.codexModel
+        }
+    }
+
+    private static func confirm(title: String, message: String, confirmLabel: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: confirmLabel)
+        return alert.runModal() == .alertSecondButtonReturn
     }
 }

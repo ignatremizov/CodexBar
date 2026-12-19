@@ -44,7 +44,9 @@ struct NamedQuotaPopupTests {
         #expect(!after.canCheckAll)
         #expect(after.cards.allSatisfy { !$0.title.contains("auth-") })
         let revealed = QuotaPopupFixture.presentation(showNames: true)
-        #expect(revealed.cards[0].title == "auth-fixture-1.json")
+        #expect(revealed.cards[0].title == "fixture-1")
+        #expect(CodexNamedAccount.displayLabel(forFileName: "auth.json") == "default")
+        #expect(CodexNamedAccount.displayLabel(forFileName: "auth-work.json") == "work")
     }
 
     @Test
@@ -73,7 +75,7 @@ struct NamedQuotaPopupTests {
     }
 
     @Test
-    func `exhausted cards distinguish usage and reset credits and never borrow another rows balance`() {
+    func `exhausted cards distinguish usage and reset credits and non exhausted show only positive balance`() {
         var rows = QuotaPopupFixture.rows()
         rows[0].quota = QuotaPopupFixture.quota(remaining: 0, credits: .init(
             usageBalance: 250, resetAvailableCount: 1, checkedAt: QuotaPopupFixture.now))
@@ -82,12 +84,106 @@ struct NamedQuotaPopupTests {
             usageBalance: 0, resetAvailableCount: 0, checkedAt: QuotaPopupFixture.now))
         rows[3].quota = QuotaPopupFixture.quota(remaining: 1, credits: .init(
             usageBalance: 999, resetAvailableCount: 2, checkedAt: QuotaPopupFixture.now))
+        rows[4].quota = QuotaPopupFixture.quota(remaining: 90, credits: .init(
+            usageBalance: 0, resetAvailableCount: 0, checkedAt: QuotaPopupFixture.now))
         let cards = QuotaPopupFixture.presentation(rows: rows).cards
         #expect(cards[0].creditLines == ["Usage credits: 250", "Limit-reset credits: 1"])
         #expect(cards[1].creditLines == ["Usage credits: —", "Limit-reset credits: —"])
         #expect(cards[2].creditLines == ["Usage credits: 0", "Limit-reset credits: 0"])
-        #expect(cards[3].creditLines.isEmpty)
+        #expect(cards[3].creditLines == ["Usage credits: 999"])
+        #expect(cards[4].creditLines.isEmpty)
         #expect(cards[5].creditLines.isEmpty)
+    }
+
+    @Test
+    func `codex plan tinting matches Linux subscription palette and retains unknown default`() {
+        var rows = QuotaPopupFixture.rows()
+        rows[0].quota = QuotaPopupFixture.quota(remaining: 98, plan: "pro")
+        rows[1].quota = QuotaPopupFixture.quota(remaining: 95, plan: "plus")
+        rows[2].quota = QuotaPopupFixture.quota(remaining: 80, plan: "team")
+        rows[3].quota = QuotaPopupFixture.quota(remaining: 50, plan: "free")
+        rows[4].quota = QuotaPopupFixture.quota(remaining: 10, plan: "unknown_tier")
+        let cards = QuotaPopupFixture.presentation(rows: rows, showNames: true).cards
+        #expect(cards[0].titleColor == 0x285A85)
+        #expect(cards[0].planLabel == "Pro")
+        #expect(cards[0].titleHelp.contains("fixture-1 · Pro"))
+        #expect(CodexPlanStyle(plan: "promax") == CodexPlanStyle(plan: "pro_max"))
+        #expect(CodexPlanStyle(plan: "promax").label == "Pro Max")
+        #expect(CodexPlanStyle(plan: "promax").color == 0x285A85)
+        #expect(cards[1].titleColor == 0x3C6094)
+        #expect(cards[1].planLabel == "Plus")
+        #expect(cards[2].titleColor == 0x326774)
+        #expect(cards[2].planLabel == "Team")
+        #expect(cards[3].titleColor == 0x58677A)
+        #expect(cards[3].planLabel == "Free")
+        #expect(cards[4].titleColor == CodexPlanStyle.defaultInk)
+        #expect(cards[4].planLabel == nil)
+    }
+
+    @Test
+    func `antigravity column shows truthful percentages unused timers hidden disabled bars and two column sizing`() {
+        let presentation = QuotaPopupFixture.combinedPresentation()
+        #expect(presentation.desiredSize(availableWidth: 1440).width == 740)
+        #expect(presentation.desiredSize(availableWidth: 500).width == 420)
+        guard let antigravity = presentation.antigravity else {
+            Issue.record("Expected Antigravity section")
+            return
+        }
+        #expect(antigravity.metricCount == 4)
+        #expect(antigravity.countLabel == "4 metrics")
+        #expect(antigravity.cards.map(\.title) == [
+            "Gemini 5-hour", "Gemini weekly", "Claude/GPT 5-hour", "Claude/GPT weekly",
+        ])
+        // Tiny non-zero usage (0.29% used -> 99.71% left) stays ">99%" rather than rounding to 100%.
+        #expect(antigravity.cards[3].valueText == ">99%")
+        #expect(antigravity.cards[3].valueHelp.contains("99.7100%"))
+        #expect(NamedQuotaAntigravityPresentation.percentText(usedPercent: 0.29, showUsed: true) == "<1%")
+        #expect(NamedQuotaAntigravityPresentation.percentText(usedPercent: 0, showUsed: false) == "100%")
+        // Unstarted full window retains its explicit timer-starts-on-use copy.
+        #expect(antigravity.cards[2].valueText == "100%")
+        #expect(antigravity.cards[2].note.contains("Quota available · timer starts on use"))
+        #expect(antigravity.cards[0].note.contains("Quota checked · "))
+        #expect(antigravity.cards[1].paceLine?.text.hasPrefix("At this pace:") == true)
+        #expect(antigravity.cards[0].warmupControl?.showsFollowup == true)
+        #expect(antigravity.cards[1].warmupControl?.showsFollowup == false)
+    }
+
+    @Test
+    func `disabled antigravity five hour bucket stays hidden while exhausted weekly remains visible`() {
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            extraRateWindows: [
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-3p-weekly",
+                    title: "Claude/GPT weekly",
+                    window: RateWindow(
+                        usedPercent: 100,
+                        windowMinutes: 10080,
+                        resetsAt: QuotaPopupFixture.now.addingTimeInterval(43200),
+                        resetDescription: nil),
+                    usageKnown: true),
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-3p-5h",
+                    title: "Claude/GPT 5-hour",
+                    window: RateWindow(
+                        usedPercent: 0,
+                        windowMinutes: 300,
+                        resetsAt: nil,
+                        resetDescription: "Inactive"),
+                    usageKnown: false),
+            ],
+            updatedAt: QuotaPopupFixture.now)
+        let presentation = NamedQuotaPopupPresentation(
+            rows: QuotaPopupFixture.rows(),
+            selectedID: nil,
+            showFileNames: false,
+            showUsed: false,
+            antigravity: NamedQuotaPopupAntigravityInput(snapshot: snapshot),
+            now: QuotaPopupFixture.now)
+        #expect(presentation.antigravity?.cards.map(\.title) == ["Claude/GPT weekly"])
+        #expect(presentation.antigravity?.cards.first?.valueText == "0%")
+        #expect(presentation.antigravity?.countLabel == "1 metric")
     }
 
     @Test
@@ -208,7 +304,8 @@ enum QuotaPopupFixture {
     nonisolated static func quota(
         remaining: Double,
         age: TimeInterval = 0,
-        credits: CodexNamedCredits? = nil) -> CodexNamedQuota
+        credits: CodexNamedCredits? = nil,
+        plan: String? = nil) -> CodexNamedQuota
     {
         CodexNamedQuota(
             session: nil,
@@ -218,7 +315,8 @@ enum QuotaPopupFixture {
                 resetsAt: self.now.addingTimeInterval(277_200),
                 resetDescription: nil),
             fetchedAt: self.now.addingTimeInterval(-age),
-            credits: credits)
+            credits: credits,
+            plan: plan)
     }
 
     static func rows() -> [CodexNamedAccountsModel.Row] {
@@ -268,6 +366,76 @@ enum QuotaPopupFixture {
                 resetDescription: nil),
             fetchedAt: self.now)
         return self.presentation(rows: rows)
+    }
+
+    static func combinedPresentation() -> NamedQuotaPopupPresentation {
+        var rows = self.rows()
+        rows[0].quota = self.quota(
+            remaining: 100,
+            credits: .init(usageBalance: 50724, checkedAt: self.now),
+            plan: "pro")
+        rows[1].quota = CodexNamedQuota(
+            session: nil,
+            weekly: .init(
+                usedPercent: 60,
+                windowMinutes: 10080,
+                resetsAt: self.now.addingTimeInterval(302_400),
+                resetDescription: nil),
+            fetchedAt: self.now,
+            credits: .init(usageBalance: 41330, checkedAt: self.now),
+            plan: "plus")
+        rows[2].quota = self.quota(remaining: 98, plan: "team")
+        rows[3].quota = self.quota(remaining: 11, plan: "free")
+        let snapshot = UsageSnapshot(
+            primary: nil,
+            secondary: nil,
+            extraRateWindows: [
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-gemini-5h",
+                    title: "Gemini 5-hour",
+                    window: RateWindow(
+                        usedPercent: 3.0,
+                        windowMinutes: 300,
+                        resetsAt: self.now.addingTimeInterval(14400),
+                        resetDescription: nil),
+                    usageKnown: true),
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-gemini-weekly",
+                    title: "Gemini weekly",
+                    window: RateWindow(
+                        usedPercent: 23.3,
+                        windowMinutes: 10080,
+                        resetsAt: self.now.addingTimeInterval(302_400),
+                        resetDescription: nil),
+                    usageKnown: true),
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-3p-5h",
+                    title: "Claude/GPT 5-hour",
+                    window: RateWindow(
+                        usedPercent: 0,
+                        windowMinutes: 300,
+                        resetsAt: nil,
+                        resetDescription: "Quota available · timer starts on use"),
+                    usageKnown: true),
+                NamedRateWindow(
+                    id: "antigravity-quota-summary-3p-weekly",
+                    title: "Claude/GPT weekly",
+                    window: RateWindow(
+                        usedPercent: 0.29,
+                        windowMinutes: 10080,
+                        resetsAt: self.now.addingTimeInterval(432_000),
+                        resetDescription: nil),
+                    usageKnown: true),
+            ],
+            updatedAt: self.now)
+        return NamedQuotaPopupPresentation(
+            rows: rows,
+            selectedID: rows.first?.id,
+            showFileNames: true,
+            showUsed: false,
+            showPace: true,
+            antigravity: NamedQuotaPopupAntigravityInput(snapshot: snapshot),
+            now: self.now)
     }
 }
 

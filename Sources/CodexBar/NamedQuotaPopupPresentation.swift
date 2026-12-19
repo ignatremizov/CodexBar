@@ -28,6 +28,8 @@ struct NamedQuotaPopupPresentation {
     struct Card: Identifiable {
         let id: String
         let title: String
+        let titleColor: UInt32
+        let planLabel: String?
         let selected: Bool
         let lanes: [Lane]
         let remaining: Int?
@@ -38,6 +40,8 @@ struct NamedQuotaPopupPresentation {
         let showUsed: Bool
         let creditLines: [String]
         let paceLines: [NamedQuotaPace.Line]
+        let warmupNote: String?
+        let warmupControl: NamedQuotaPopupWarmupControl?
 
         var palette: Palette {
             .quota(self.remaining)
@@ -48,14 +52,22 @@ struct NamedQuotaPopupPresentation {
         }
 
         var estimatedHeight: CGFloat {
-            (self.lanes.count > 1 ? CGFloat(76 + self.lanes.count * 23) : 76) +
-                CGFloat((self.creditLines.count + self.paceLines.count) * 16)
+            let extraCount = self.creditLines.count + self.paceLines.count + (self.warmupNote == nil ? 0 : 1)
+            return (self.lanes.count > 1 ? CGFloat(76 + self.lanes.count * 23) : 76) +
+                CGFloat(extraCount * 16)
+        }
+
+        var titleHelp: String {
+            let prefix = self.planLabel.map { "\(self.title) · \($0)\n" } ?? ""
+            return "\(prefix)Select \(self.title) for polling only. Does not switch the CLI login."
         }
 
         var accessibilityLabel: String {
-            "\(self.title), \(self.value) \(self.showUsed ? "used" : "remaining")" +
-                (self.selected ? ", Selected for polling" : "") + ", \(self.note), " +
-                (self.creditLines + self.paceLines.map(\.text)).joined(separator: ", ")
+            let plan = self.planLabel.map { ", \($0)" } ?? ""
+            let extras = self.creditLines + self.paceLines.map(\.text) + [self.warmupNote].compactMap(\.self)
+            return "\(self.title)\(plan), \(self.value) \(self.showUsed ? "used" : "remaining")" +
+                (self.selected ? ", Selected for polling" : "") + ", \(self.note)" +
+                (extras.isEmpty ? "" : ", \(extras.joined(separator: ", "))")
         }
 
         static func value(_ remaining: Int?, showUsed: Bool) -> String {
@@ -64,6 +76,7 @@ struct NamedQuotaPopupPresentation {
     }
 
     let cards: [Card]
+    let antigravity: NamedQuotaAntigravitySection?
     let status: String
     let canCheckAll: Bool
     let canSelect: Bool
@@ -71,18 +84,59 @@ struct NamedQuotaPopupPresentation {
     static let detailsScope = "System/managed accounts and shared local history — not the named-account selection."
 
     var desiredSize: CGSize {
-        CGSize(width: 420, height: max(240, self.cards.reduce(180) { $0 + $1.estimatedHeight + 6 }))
+        self.desiredSize(availableWidth: 1440)
+    }
+
+    func desiredSize(availableWidth: CGFloat) -> CGSize {
+        let twoColumns = self.antigravity != nil && availableWidth >= 700
+        let width: CGFloat = twoColumns ? 740 : 420
+        let codexHeight = self.cards.reduce(CGFloat(40)) { $0 + $1.estimatedHeight + 6 }
+        let agyHeight = self.antigravity.map { section in
+            section.cards.reduce(CGFloat(40)) { $0 + $1.estimatedHeight + 6 }
+        } ?? 0
+        let bodyHeight = twoColumns ? max(codexHeight, agyHeight) :
+            codexHeight + (self.antigravity != nil ? agyHeight + 14 : 0)
+        return CGSize(width: width, height: max(240, bodyHeight + 140))
     }
 
     @MainActor
     init(
         model: CodexNamedAccountsModel,
+        antigravity: NamedQuotaPopupAntigravityInput? = nil,
         hidePersonalInfo: Bool,
         showUsed: Bool,
         showPace: Bool = true,
         workDays: Int? = nil,
-        now: Date)
+        now: Date,
+        calendar: Calendar = .current)
     {
+        var codexWarmups: [String: NativeWarmupRecord] = [:]
+        for row in model.rows {
+            if let record = model.warmupRecord(pool: .codex, accountID: row.id) {
+                codexWarmups[row.id] = record
+            }
+        }
+        let codexConfigured = model.runtimeProviders.contains(.codex) && !model.document.codexModel.isEmpty
+        var enrichedAntigravity = antigravity
+        if var agy = enrichedAntigravity {
+            let agyRuntime = model.runtimeProviders.contains(.antigravity)
+            let hasCreds = model.document.agyCredentialFile.hasPrefix("/")
+            for pool in [NativeWarmupPool.gemini, .geminiArgon, .thirdParty] {
+                if let record = model.warmupRecord(pool: pool) {
+                    agy.warmups[pool] = record
+                }
+                let modelName = switch pool {
+                case .gemini: model.document.agyGeminiModel
+                case .geminiArgon: model.document.agyArgonModel
+                case .thirdParty: model.document.agyThirdPartyModel
+                case .codex: ""
+                }
+                agy.warmupModels[pool] = modelName
+                agy.warmupConfigured[pool] = agyRuntime && hasCreds && !modelName.isEmpty
+            }
+            agy.warmupBusy = model.warmupBusy
+            enrichedAntigravity = agy
+        }
         self.init(
             rows: model.rows,
             selectedID: model.selectedID,
@@ -92,7 +146,11 @@ struct NamedQuotaPopupPresentation {
             workDays: workDays,
             blocked: model.storageError ?? model.discoveryError,
             warmupBusy: model.warmupBusy,
-            now: now)
+            codexWarmups: codexWarmups,
+            codexWarmupConfigured: codexConfigured,
+            antigravity: enrichedAntigravity,
+            now: now,
+            calendar: calendar)
     }
 
     init(
@@ -104,52 +162,131 @@ struct NamedQuotaPopupPresentation {
         workDays: Int? = nil,
         blocked: String? = nil,
         warmupBusy: Bool = false,
-        now: Date)
+        codexWarmups: [String: NativeWarmupRecord] = [:],
+        codexWarmupConfigured: Bool = false,
+        antigravity: NamedQuotaPopupAntigravityInput? = nil,
+        now: Date,
+        calendar: Calendar = .current)
     {
         self.showUsed = showUsed
         self.canSelect = blocked == nil
         self.cards = rows.enumerated().map { index, row in
-            var lanes: [Lane] = []
-            if let session = row.quota?.session, !session.isSyntheticPlaceholder {
-                lanes.append(Self.lane("session", title: "Session", window: session, now: now))
-            }
-            if let weekly = row.quota?.weekly, !weekly.isSyntheticPlaceholder {
-                lanes.append(Self.lane("weekly", title: "Weekly", window: weekly, now: now))
-            }
-            // Review quota, supplemental windows and account activity remain in Details/Settings.
-            let remaining = lanes.compactMap(\.remaining).min()
-            let age = row.quota.map { Self.age($0.fetchedAt, now: now) }
-            var notes: [String] = []
-            if row.checkingQuota {
-                notes.append("Checking…")
-            } else if row.quotaError != nil {
-                notes.append(row.quota == nil ? "Check failed · retry" : "Check failed · last-known reading")
-            } else {
-                notes.append(lanes.first?.reset ?? (row.quota == nil ? "Not checked" : "Quota unavailable"))
-            }
-            if let age {
-                notes.append((row.restored ? "Cached · " : row.quotaError == nil ? "Checked " : "Last success ") + age)
-            }
-            return Card(
-                id: row.id,
-                title: showFileNames ? row.account.fileName : "Account \(index + 1)",
+            Self.makeCodexCard(
+                index: index,
+                row: row,
                 selected: selectedID == row.id,
-                lanes: lanes,
-                remaining: remaining,
-                checking: row.checkingQuota,
-                canCheck: blocked == nil && !warmupBusy && !row.checkingQuota,
-                note: notes.joined(separator: "\n"),
-                help: row.quotaError ?? notes.joined(separator: " · "),
+                showFileNames: showFileNames,
                 showUsed: showUsed,
-                creditLines: row.quota?.hasExhaustedMainQuota == true ?
-                    Self.creditLines(row.quota?.credits, now: now) : [],
-                paceLines: NamedQuotaPace.lines(
-                    quota: row.quota, visible: showPace, workDays: workDays, now: now))
+                showPace: showPace,
+                workDays: workDays,
+                blocked: blocked,
+                warmupBusy: warmupBusy,
+                warmupRecord: codexWarmups[row.id],
+                warmupConfigured: codexWarmupConfigured && row.account.identityKey != nil,
+                now: now,
+                calendar: calendar)
+        }
+        self.antigravity = antigravity.map {
+            NamedQuotaAntigravityPresentation.build(
+                input: $0,
+                showUsed: showUsed,
+                showPace: showPace,
+                now: now,
+                calendar: calendar)
         }
         self.canCheckAll = blocked == nil && !rows.isEmpty && !warmupBusy && !rows.contains(where: \.checkingQuota)
         let mode = showUsed ? "Quota used" : "Quota remaining"
-        self.status = blocked ?? "\(mode) · " + (rows.contains(where: \.checkingQuota) ?
+        let anyChecking = rows.contains(where: \.checkingQuota) || antigravity?.refreshing == true
+        self.status = blocked ?? "\(mode) · " + (anyChecking ?
             "Checking quotas…" : "per-account ages below")
+    }
+
+    // swiftlint:disable:next function_parameter_count
+    private static func makeCodexCard(
+        index: Int,
+        row: CodexNamedAccountsModel.Row,
+        selected: Bool,
+        showFileNames: Bool,
+        showUsed: Bool,
+        showPace: Bool,
+        workDays: Int?,
+        blocked: String?,
+        warmupBusy: Bool,
+        warmupRecord: NativeWarmupRecord?,
+        warmupConfigured: Bool,
+        now: Date,
+        calendar: Calendar) -> Card
+    {
+        var lanes: [Lane] = []
+        if let session = row.quota?.session, !session.isSyntheticPlaceholder {
+            lanes.append(Self.lane("session", title: "Session", window: session, now: now))
+        }
+        if let weekly = row.quota?.weekly, !weekly.isSyntheticPlaceholder {
+            lanes.append(Self.lane("weekly", title: "Weekly", window: weekly, now: now))
+        }
+        // Review quota, supplemental windows and account activity remain in Details/Settings.
+        let remaining = lanes.compactMap(\.remaining).min()
+        let age = row.quota.map { Self.age($0.fetchedAt, now: now) }
+        var notes: [String] = []
+        if row.checkingQuota {
+            notes.append("Checking…")
+        } else if row.quotaError != nil {
+            notes.append(row.quota == nil ? "Check failed · retry" : "Check failed · last-known reading")
+        } else {
+            notes.append(lanes.first?.reset ?? (row.quota == nil ? "Not checked" : "Quota unavailable"))
+        }
+        if let age {
+            notes.append((row.restored ? "Cached · " : row.quotaError == nil ? "Checked " : "Last success ") + age)
+        }
+        let title = showFileNames ? row.account.displayLabel : "Account \(index + 1)"
+        let planStyle = CodexPlanStyle(plan: row.quota?.plan)
+        let creditLines: [String] = if row.quota?.hasExhaustedMainQuota == true {
+            Self.creditLines(row.quota?.credits, now: now)
+        } else if let balanceLine = Self.nonZeroCreditLine(row.quota?.credits) {
+            [balanceLine]
+        } else {
+            []
+        }
+        let warmupNote = NamedQuotaWarmupPresentation.codexNote(record: warmupRecord, calendar: calendar)
+        let warmupControl = NamedQuotaWarmupPresentation.codexControl(.init(
+            accountID: row.id,
+            title: title,
+            record: warmupRecord,
+            configured: blocked == nil && warmupConfigured,
+            busy: blocked != nil || warmupBusy || row.checkingQuota,
+            calendar: calendar))
+        return Card(
+            id: row.id,
+            title: title,
+            titleColor: planStyle.color,
+            planLabel: planStyle.label,
+            selected: selected,
+            lanes: lanes,
+            remaining: remaining,
+            checking: row.checkingQuota,
+            canCheck: blocked == nil && !warmupBusy && !row.checkingQuota,
+            note: notes.joined(separator: "\n"),
+            help: row.quotaError ?? notes.joined(separator: " · "),
+            showUsed: showUsed,
+            creditLines: creditLines,
+            paceLines: NamedQuotaPace.lines(
+                quota: row.quota, visible: showPace, workDays: workDays, now: now, calendar: calendar),
+            warmupNote: warmupNote,
+            warmupControl: warmupControl)
+    }
+
+    static func nonZeroCreditLine(_ credits: CodexNamedCredits?) -> String? {
+        guard let credits else { return nil }
+        if credits.unlimited == true {
+            return "Usage credits: unlimited"
+        }
+        guard let balance = credits.usageBalance, balance.isFinite, balance > 0, balance <= 1e15 else {
+            return nil
+        }
+        let value = balance < 0.01 ?
+            "<\(0.01.formatted(.number.precision(.fractionLength(2))))" :
+            balance.formatted(.number.precision(.fractionLength(0...2)))
+        return "\(credits.balanceIsWorkspace ? "Workspace usage" : "Usage") credits: \(value)"
     }
 
     static func creditLines(_ credits: CodexNamedCredits?, now: Date) -> [String] {
@@ -174,11 +311,18 @@ struct NamedQuotaPopupPresentation {
 
     private static func lane(_ id: String, title: String, window: RateWindow, now: Date) -> Lane {
         let remaining = window.usedPercent.isFinite ? Int(min(100, max(0, 100 - window.usedPercent)).rounded()) : nil
-        return Lane(id: id, title: title, remaining: remaining, reset: self.reset(window.resetsAt, now: now))
+        return Lane(
+            id: id,
+            title: title,
+            remaining: remaining,
+            reset: self.reset(window.resetsAt, description: window.resetDescription, now: now))
     }
 
-    static func reset(_ date: Date?, now: Date) -> String {
-        guard let date else { return "Reset time unknown" }
+    static func reset(_ date: Date?, description: String? = nil, now: Date) -> String {
+        guard let date, date.timeIntervalSince1970 > 0 else {
+            let trimmed = description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? "Reset time unknown" : trimmed
+        }
         let seconds = date.timeIntervalSince(now)
         guard seconds.isFinite, abs(seconds) < TimeInterval(Int.max) else { return "Reset time unknown" }
         let minutes = Int(ceil(seconds / 60))
