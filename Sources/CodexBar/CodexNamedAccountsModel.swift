@@ -163,10 +163,56 @@ final class CodexNamedAccountsModel {
         _ = self.persist()
     }
 
+    func setAccountOrder(_ fileNames: [String]) {
+        guard self.storageError == nil else { return }
+        var seen = Set<String>()
+        let valid = fileNames.filter { name in
+            name.hasPrefix("auth") && name.hasSuffix(".json") &&
+                !name.contains("/") && !name.contains("\\") &&
+                !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) &&
+                seen.insert(name).inserted
+        }
+        guard valid.count == fileNames.count,
+              valid.count <= CodexNamedAccountDiscovery.maximumAccounts else { return }
+        self.document.accountOrder = valid
+        guard self.persist() else { return }
+        self.rows = Self.ordered(self.rows, by: self.document.accountOrder, fileName: \.account.fileName)
+    }
+
+    func moveAccount(fileName: String, offset: Int) {
+        guard self.storageError == nil, offset != 0 else { return }
+        var order = self.rows.map(\.account.fileName)
+        guard let index = order.firstIndex(of: fileName) else { return }
+        let destination = index + offset
+        guard order.indices.contains(destination) else { return }
+        order.swapAt(index, destination)
+        for saved in self.document.accountOrder where !order.contains(saved) {
+            order.append(saved)
+        }
+        self.setAccountOrder(order)
+    }
+
+    static func ordered<Element>(
+        _ items: [Element],
+        by order: [String],
+        fileName: (Element) -> String) -> [Element]
+    {
+        guard !order.isEmpty else { return items }
+        let ranks = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
+        let fallback = order.count
+        return items.enumerated().sorted { lhs, rhs in
+            let leftRank = ranks[fileName(lhs.element)] ?? fallback
+            let rightRank = ranks[fileName(rhs.element)] ?? fallback
+            if leftRank != rightRank { return leftRank < rightRank }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+    }
+
     func discover() {
         guard self.document.discoveryEnabled, self.storageError == nil else { return }
         do {
-            let accounts = try self.dependencies.discover(self.home)
+            let discovered = try self.dependencies.discover(self.home)
+            let accounts = Self.ordered(discovered, by: self.document.accountOrder, fileName: \.fileName)
             let previous = Dictionary(uniqueKeysWithValues: self.rows.map { ($0.id, $0) })
             let source = self.document.accounts.values.contains(where: { $0.activity != nil }) ?
                 try? self.dependencies.activitySource(self.document.codexExecutable) : nil
@@ -350,7 +396,8 @@ final class CodexNamedAccountsModel {
             session: usage.primary,
             weekly: usage.secondary,
             extra: usage.extraRateWindows ?? [],
-            fetchedAt: usage.updatedAt)
+            fetchedAt: usage.updatedAt,
+            plan: usage.identity?.loginMethod)
         self.changeRows(key: key) { $0.quota = quota; $0.restored = false; $0.quotaError = nil }
         self.document.accounts[key, default: CodexNamedCachedState()].quota = quota
         _ = self.persist()

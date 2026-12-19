@@ -19,6 +19,18 @@ public struct CodexNamedAccount: Identifiable, Equatable, Sendable {
         self.fileURL.lastPathComponent
     }
 
+    public var displayLabel: String {
+        Self.displayLabel(forFileName: self.fileName)
+    }
+
+    public static func displayLabel(forFileName fileName: String) -> String {
+        if fileName == "auth.json" { return "default" }
+        var label = fileName
+        if label.hasPrefix("auth-") { label.removeFirst(5) }
+        if label.hasSuffix(".json") { label.removeLast(5) }
+        return label.isEmpty ? fileName : label
+    }
+
     public var environment: [String: String] {
         ["CODEX_HOME": self.fileURL.deletingLastPathComponent().path, "CODEX_AUTH_FILE": self.fileURL.path]
     }
@@ -144,19 +156,23 @@ public struct CodexNamedQuota: Codable, Equatable, Sendable {
     public let fetchedAt: Date
     /// Optional/additive so existing version-1 quota caches decode unchanged.
     public let credits: CodexNamedCredits?
+    /// Optional/additive subscription tier name (e.g. "pro", "plus", "free") from the last usage response.
+    public let plan: String?
 
     public init(
         session: RateWindow?,
         weekly: RateWindow?,
         extra: [NamedRateWindow] = [],
         fetchedAt: Date,
-        credits: CodexNamedCredits? = nil)
+        credits: CodexNamedCredits? = nil,
+        plan: String? = nil)
     {
         self.session = session
         self.weekly = weekly
         self.extra = extra
         self.fetchedAt = fetchedAt
         self.credits = credits
+        self.plan = plan?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
     public var hasExhaustedMainQuota: Bool {
@@ -196,7 +212,8 @@ public struct CodexNamedQuota: Codable, Equatable, Sendable {
             session: reconciled.session,
             weekly: reconciled.weekly,
             extra: reconciled.extraRateWindows,
-            fetchedAt: now)
+            fetchedAt: now,
+            plan: reconciled.identity?.loginMethod)
         let credits = try await CodexNamedCredits.read(
             response: response,
             credentials: credentials,
@@ -208,6 +225,13 @@ public struct CodexNamedQuota: Codable, Equatable, Sendable {
             weekly: quota.weekly,
             extra: quota.extra,
             fetchedAt: now,
-            credits: credits)
+            credits: credits,
+            plan: quota.plan)
+    }
+}
+
+extension String {
+    fileprivate var nilIfEmpty: String? {
+        self.isEmpty ? nil : self
     }
 }

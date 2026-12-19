@@ -31,6 +31,7 @@ public struct NativeAccountToolsDocument: Codable, Sendable {
     public var discoveryEnabled = false
     public var selectedFileName: String?
     public var showFileNames = false
+    public var accountOrder: [String] = []
     public var codexExecutable = "codex"
     public var codexModel = ""
     public var accounts: [String: CodexNamedCachedState] = [:]
@@ -39,9 +40,29 @@ public struct NativeAccountToolsDocument: Codable, Sendable {
     public var agyCredentialFile = ""
     public var agyGeminiModel = ""
     public var agyThirdPartyModel = ""
+    public var agyArgonModel = ""
     public var agyRecordKeys: [String: String] = [:]
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.version = try container.decode(Int.self, forKey: .version)
+        self.discoveryEnabled = try container.decode(Bool.self, forKey: .discoveryEnabled)
+        self.selectedFileName = try container.decodeIfPresent(String.self, forKey: .selectedFileName)
+        self.showFileNames = try container.decode(Bool.self, forKey: .showFileNames)
+        self.accountOrder = try container.decodeIfPresent([String].self, forKey: .accountOrder) ?? []
+        self.codexExecutable = try container.decode(String.self, forKey: .codexExecutable)
+        self.codexModel = try container.decode(String.self, forKey: .codexModel)
+        self.accounts = try container.decode([String: CodexNamedCachedState].self, forKey: .accounts)
+        self.warmups = try container.decode([String: NativeWarmupRecord].self, forKey: .warmups)
+        self.agyExecutable = try container.decode(String.self, forKey: .agyExecutable)
+        self.agyCredentialFile = try container.decode(String.self, forKey: .agyCredentialFile)
+        self.agyGeminiModel = try container.decode(String.self, forKey: .agyGeminiModel)
+        self.agyThirdPartyModel = try container.decode(String.self, forKey: .agyThirdPartyModel)
+        self.agyArgonModel = try container.decodeIfPresent(String.self, forKey: .agyArgonModel) ?? ""
+        self.agyRecordKeys = try container.decode([String: String].self, forKey: .agyRecordKeys)
+    }
 
     public mutating func prune(now: Date) {
         let oldest = now.addingTimeInterval(-30 * 86400)
@@ -106,6 +127,7 @@ public struct FileNativeAccountToolsStore: NativeAccountToolsStoring {
               document.warmups.count <= CodexNamedAccountDiscovery.maximumAccounts,
               document.warmups.keys.allSatisfy(Self.isIdentityKey),
               document.accounts.keys.allSatisfy(Self.isIdentityKey),
+              Self.isValidAccountOrder(document.accountOrder),
               document.selectedFileName.map({ $0.isEmpty || Self.isFileName($0) }) ?? true
         else { throw NativeAccountToolsStorageError.invalid }
         return document
@@ -116,6 +138,7 @@ public struct FileNativeAccountToolsStore: NativeAccountToolsStoring {
               document.warmups.count <= CodexNamedAccountDiscovery.maximumAccounts,
               document.accounts.keys.allSatisfy(Self.isIdentityKey),
               document.warmups.keys.allSatisfy(Self.isIdentityKey),
+              Self.isValidAccountOrder(document.accountOrder),
               document.selectedFileName.map({ $0.isEmpty || Self.isFileName($0) }) ?? true
         else {
             throw NativeAccountToolsStorageError.invalid
@@ -158,5 +181,11 @@ public struct FileNativeAccountToolsStore: NativeAccountToolsStoring {
         name.hasPrefix("auth") && name.hasSuffix(".json") &&
             !name.contains("/") && !name.contains("\\") &&
             !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+
+    private static func isValidAccountOrder(_ order: [String]) -> Bool {
+        guard order.count <= CodexNamedAccountDiscovery.maximumAccounts else { return false }
+        var seen = Set<String>()
+        return order.allSatisfy { Self.isFileName($0) && seen.insert($0).inserted }
     }
 }

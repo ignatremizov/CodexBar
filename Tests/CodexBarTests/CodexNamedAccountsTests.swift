@@ -157,6 +157,41 @@ struct CodexNamedAccountsTests {
     }
 
     @Test
+    func `account order persists reorders without network checks and tolerates missing or new files`() {
+        var document = NativeAccountToolsDocument()
+        document.discoveryEnabled = true
+        document.selectedFileName = "auth-b.json"
+        document.accountOrder = ["auth-missing.json", "auth-c.json", "auth-a.json"]
+        let memory = NamedToolsMemoryStore(document)
+        let counter = NamedToolsCounter()
+        counter.accounts = [Self.account("a"), Self.account("b"), Self.account("c")]
+        let model = self.model(memory: memory, counter: counter)
+        model.discover()
+        #expect(model.rows.map(\.account.fileName) == ["auth-c.json", "auth-a.json", "auth-b.json"])
+        #expect(model.selectedID == Self.account("b").id)
+        #expect(counter.quotaIDs.isEmpty)
+        model.moveAccount(fileName: "auth-b.json", offset: -1)
+        #expect(model.rows.map(\.account.fileName) == ["auth-c.json", "auth-b.json", "auth-a.json"])
+        #expect(model.selectedID == Self.account("b").id)
+        #expect(memory.document.accountOrder.prefix(3) == ["auth-c.json", "auth-b.json", "auth-a.json"])
+        #expect(counter.quotaIDs.isEmpty)
+    }
+
+    @Test
+    func `version 1 account tools document decodes cleanly without new optional keys`() throws {
+        let legacyJSON = """
+        {"accounts":{},"agyCredentialFile":"","agyExecutable":"agy","agyGeminiModel":"",\
+        "agyRecordKeys":{},"agyThirdPartyModel":"","codexExecutable":"codex","codexModel":"",\
+        "discoveryEnabled":true,"selectedFileName":"auth.json","showFileNames":true,"version":1,"warmups":{}}
+        """
+        let decoded = try JSONDecoder().decode(NativeAccountToolsDocument.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.version == 1)
+        #expect(decoded.accountOrder.isEmpty)
+        #expect(decoded.agyArgonModel.isEmpty)
+        #expect(decoded.discoveryEnabled)
+    }
+
+    @Test
     func `malformed or unsavable state disables all further account work`() async {
         let memory = NamedToolsMemoryStore()
         memory.failSave = true
