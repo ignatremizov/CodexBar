@@ -13,8 +13,9 @@ extension CostUsagePricing {
 
         private let catalog: ModelsDevCatalog
         // Swift String equality folds canonically equivalent spellings; keep serialized model bytes exact.
-        private var normalizedModels: [[UInt8]: String] = [:]
-        private var lookups: [[UInt8]: LookupResult] = [:]
+        // `Data` avoids per-byte generic Array hashing/equality and stores short model IDs inline.
+        private var normalizedModels: [Data: String] = [:]
+        private var lookups: [Data: LookupResult] = [:]
 
         #if DEBUG
         var memoizedKeyByteCountForTesting: Int {
@@ -47,10 +48,10 @@ extension CostUsagePricing {
             return value
         }
 
-        private static func memoKey(_ model: String) -> [UInt8]? {
+        private static func memoKey(_ model: String) -> Data? {
             // Count before allocating: transcript-controlled identifiers can be much larger than real model IDs.
             guard model.utf8.count <= self.memoKeyByteLimit else { return nil }
-            return Array(model.utf8)
+            return Data(model.utf8)
         }
     }
 

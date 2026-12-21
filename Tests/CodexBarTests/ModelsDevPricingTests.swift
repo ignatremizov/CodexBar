@@ -1341,6 +1341,252 @@ extension ModelsDevPricingTests {
         }
     }
 
+    @Test
+    func `normalizer handles whitespace dates versions and aliases without regexes`() {
+        #expect(ModelsDevModelIDNormalizer.normalize("  gpt-5 \n\t") == "gpt-5")
+        #expect(ModelsDevModelIDNormalizer.normalize("gpt-5") == "gpt-5")
+        #expect(ModelsDevModelIDNormalizer.normalize("   ").isEmpty)
+        #expect(ModelsDevModelIDNormalizer.normalize("\u{00A0}gpt-5\u{00A0}") == "gpt-5")
+
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("snapshot-model@20250101") == "snapshot-model-20250101")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("snapshot-model@2025010") == "snapshot-model")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("base-model@default") == "base-model")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("openai/base-model-v12:34") == "base-model")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("us.anthropic.claude-sonnet-4-6-v1:0") == "claude-sonnet-4-6")
+
+        let datedCandidates = ModelsDevModelIDNormalizer.candidates("gpt-5-2025-01-01-v2:10")
+        #expect(datedCandidates.contains("gpt-5-2025-01-01"))
+        #expect(datedCandidates.contains("gpt-5"))
+
+        let compactCandidates = ModelsDevModelIDNormalizer.candidates("claude-sonnet-4-6-20250101")
+        #expect(compactCandidates.contains("claude-sonnet-4-6"))
+        #expect(compactCandidates.contains("claude-sonnet-4-6@default"))
+
+        let preservedCandidates = ModelsDevModelIDNormalizer.candidates(
+            "gpt-5-2025-01-01",
+            preserveDatedSnapshots: true)
+        #expect(!preservedCandidates.contains("gpt-5"))
+
+        // Malformed version suffixes must remain intact.
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("model-v1:") == "model-v1:")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("model-v:0") == "model-v:0")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("model-V1:0") == "model-V1:0")
+        #expect(ModelsDevModelIDNormalizer.stableIdentity("v1:0") == "v1:0")
+    }
+
+    @Test
+    func `fallback merge scales linearly across large provider catalogs`() throws {
+        var cachedModels: [String: ModelsDevModel] = [:]
+        var refreshedModels: [String: ModelsDevModel] = [:]
+        for index in 0..<800 {
+            let modelID = "vendor/model-\(index)-v1:0"
+            cachedModels[modelID] = ModelsDevModel(
+                id: modelID,
+                name: nil,
+                cost: ModelsDevCost(input: 1, output: 2),
+                limit: nil)
+            if index >= 20 {
+                refreshedModels[modelID] = ModelsDevModel(
+                    id: modelID,
+                    name: nil,
+                    cost: ModelsDevCost(input: 3, output: 4),
+                    limit: nil)
+            }
+        }
+        // Add duplicate fallback alias whose canonical identity is already present in refreshedModels.
+        cachedModels["legacy-alias"] = ModelsDevModel(
+            id: "vendor/model-25",
+            name: nil,
+            cost: ModelsDevCost(input: 9, output: 9),
+            limit: nil)
+        // Add two cached aliases of the same removed model to verify only one fallback is kept.
+        cachedModels["removed-a"] = ModelsDevModel(
+            id: "openai/removed-model-v1:0",
+            name: nil,
+            cost: ModelsDevCost(input: 5, output: 6),
+            limit: nil)
+        cachedModels["removed-b"] = ModelsDevModel(
+            id: "removed-model",
+            name: nil,
+            cost: ModelsDevCost(input: 5, output: 6),
+            limit: nil)
+
+        let cachedCatalog = ModelsDevCatalog(providers: [
+            "aggregator": ModelsDevProvider(id: "aggregator", name: "Aggregator", models: cachedModels),
+        ])
+        let refreshedCatalog = ModelsDevCatalog(providers: [
+            "aggregator": ModelsDevProvider(id: "aggregator", name: "Aggregator", models: refreshedModels),
+        ])
+
+        let startedAt = Date()
+        let merged = refreshedCatalog.mergingFallbackPricing(from: cachedCatalog)
+        let elapsed = Date().timeIntervalSince(startedAt)
+
+        #expect(elapsed < 2.0)
+        // 780 refreshed + 20 removed numbered models + 1 deduplicated removed-model fallback = 801.
+        #expect(merged.providers["aggregator"]?.models.count == 801)
+        let refreshedLookup = try #require(merged.pricing(providerID: "aggregator", modelID: "vendor/model-25-v1:0"))
+        #expect(refreshedLookup.pricing.inputCostPerToken == 3 / 1_000_000.0)
+        let fallbackLookup = try #require(merged.pricing(providerID: "aggregator", modelID: "vendor/model-0-v1:0"))
+        #expect(fallbackLookup.pricing.inputCostPerToken == 1 / 1_000_000.0)
+    }
+
+    @Test
+    func `repeated unknown model refresh backs off after confirmed absence`() async throws {
+        let root = try Self.cacheRoot()
+        let start = Date(timeIntervalSince1970: 100_000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: start.addingTimeInterval(-901),
+            cacheRoot: root)
+        let transport = try TrackingTransport(result: .success((
+            JSONEncoder().encode(Self.fixtureCatalog()),
+            Self.response(status: 200))))
+        let client = ModelsDevClient(transport: transport)
+
+        let first = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["permanently-unlisted-model"],
+            now: start,
+            cacheRoot: root,
+            client: client)
+        #expect(first == .unavailable)
+        #expect(transport.calls == 1)
+
+        // Past the 15-minute retry interval, the same confirmed-absent model remains backed off for 1 hour.
+        let withinFirstBackoff = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["permanently-unlisted-model"],
+            now: start.addingTimeInterval(1000),
+            cacheRoot: root,
+            client: client)
+        #expect(withinFirstBackoff == .unavailable)
+        #expect(transport.calls == 1)
+
+        // After 1 hour, it retries once and escalates to a 4-hour backoff.
+        let afterOneHour = start.addingTimeInterval(3600)
+        let second = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["permanently-unlisted-model"],
+            now: afterOneHour,
+            cacheRoot: root,
+            client: client)
+        #expect(second == .unavailable)
+        #expect(transport.calls == 2)
+
+        let withinSecondBackoff = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["permanently-unlisted-model"],
+            now: afterOneHour.addingTimeInterval(3600),
+            cacheRoot: root,
+            client: client)
+        #expect(withinSecondBackoff == .unavailable)
+        #expect(transport.calls == 2)
+
+        let afterFourHours = afterOneHour.addingTimeInterval(4 * 3600)
+        let third = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["permanently-unlisted-model"],
+            now: afterFourHours,
+            cacheRoot: root,
+            client: client)
+        #expect(third == .unavailable)
+        #expect(transport.calls == 3)
+    }
+
+    @Test
+    func `new unknown model bypasses prior unknown model backoff after retry interval`() async throws {
+        let root = try Self.cacheRoot()
+        let start = Date(timeIntervalSince1970: 200_000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: start.addingTimeInterval(-901),
+            cacheRoot: root)
+        let initialTransport = try TrackingTransport(result: .success((
+            JSONEncoder().encode(Self.fixtureCatalog()),
+            Self.response(status: 200))))
+
+        let first = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["still-unlisted"],
+            now: start,
+            cacheRoot: root,
+            client: ModelsDevClient(transport: initialTransport))
+        #expect(first == .unavailable)
+        #expect(initialTransport.calls == 1)
+
+        let updatedCatalog = Data("""
+        {
+          "openai": {
+            "id": "openai",
+            "models": {
+              "newly-published": { "id": "newly-published", "cost": { "input": 2, "output": 8 } }
+            }
+          },
+          "anthropic": {
+            "id": "anthropic",
+            "models": {
+              "claude-anchor": { "id": "claude-anchor", "cost": { "input": 3, "output": 15 } }
+            }
+          }
+        }
+        """.utf8)
+        let updatedTransport = TrackingTransport(result: .success((updatedCatalog, Self.response(status: 200))))
+        let second = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["still-unlisted", "newly-published"],
+            now: start.addingTimeInterval(1000),
+            cacheRoot: root,
+            client: ModelsDevClient(transport: updatedTransport))
+        #expect(second == .pricingAvailable)
+        #expect(updatedTransport.calls == 1)
+    }
+
+    @Test
+    func `failed unknown model refresh does not trigger extended backoff`() async throws {
+        let root = try Self.cacheRoot()
+        let start = Date(timeIntervalSince1970: 300_000)
+        try ModelsDevCache.save(
+            catalog: Self.fixtureCatalog(),
+            fetchedAt: start.addingTimeInterval(-901),
+            cacheRoot: root)
+        let failingTransport = TrackingTransport(result: .failure(MockError.failed))
+        let first = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["gpt-recovered"],
+            now: start,
+            cacheRoot: root,
+            client: ModelsDevClient(transport: failingTransport))
+        #expect(first == .unavailable)
+        #expect(failingTransport.calls == 1)
+
+        let recoveredCatalog = Data("""
+        {
+          "openai": {
+            "id": "openai",
+            "models": {
+              "gpt-recovered": { "id": "gpt-recovered", "cost": { "input": 2, "output": 8 } }
+            }
+          },
+          "anthropic": {
+            "id": "anthropic",
+            "models": {
+              "claude-anchor": { "id": "claude-anchor", "cost": { "input": 3, "output": 15 } }
+            }
+          }
+        }
+        """.utf8)
+        let recoveredTransport = TrackingTransport(result: .success((recoveredCatalog, Self.response(status: 200))))
+        let second = await ModelsDevPricingPipeline.refreshForUnknownModelsIfNeeded(
+            providerID: "openai",
+            modelIDs: ["gpt-recovered"],
+            now: start.addingTimeInterval(901),
+            cacheRoot: root,
+            client: ModelsDevClient(transport: recoveredTransport))
+        #expect(second == .pricingAvailable)
+        #expect(recoveredTransport.calls == 1)
+    }
+
     private static func fixtureData() throws -> Data {
         let url = try #require(Bundle.module.url(
             forResource: "models-dev-subset",

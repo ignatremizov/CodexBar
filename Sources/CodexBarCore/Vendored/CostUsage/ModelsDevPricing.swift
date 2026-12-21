@@ -95,10 +95,15 @@ struct ModelsDevCatalog: Codable, Equatable {
                 continue
             }
 
-            for (modelKey, cachedModel) in cachedProvider.models
-                where cachedModel.isPriceable && !provider.containsPricedModel(
-                    withStableIdentity: cachedModel.stableIdentity)
-            {
+            var pricedStableIdentities = Set<String>()
+            pricedStableIdentities.reserveCapacity(provider.models.count)
+            for model in provider.models.values where model.isPriceable {
+                pricedStableIdentities.insert(model.stableIdentity)
+            }
+
+            for (modelKey, cachedModel) in cachedProvider.models where cachedModel.isPriceable {
+                let stableIdentity = cachedModel.stableIdentity
+                guard pricedStableIdentities.insert(stableIdentity).inserted else { continue }
                 let fallbackKey = provider.models[modelKey] == nil
                     ? modelKey
                     : "codexbar-fallback:\(modelKey):\(cachedModel.normalizedID)"
@@ -275,15 +280,20 @@ struct ModelsDevLimit: Codable, Equatable {
 
 enum ModelsDevModelIDNormalizer {
     static func normalize(_ raw: String) -> String {
-        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let utf8 = raw.utf8
+        guard let first = utf8.first, let last = utf8.last else { return "" }
+        if first > 0x20, first < 0x7F, last > 0x20, last < 0x7F {
+            return raw
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func stableIdentity(_ raw: String) -> String {
         let normalized = self.normalize(raw)
         if let atSign = normalized.firstIndex(of: "@") {
             let base = String(normalized[..<atSign])
-            let suffix = String(normalized[normalized.index(after: atSign)...])
-            if suffix.range(of: #"^\d{8}$"#, options: .regularExpression) != nil {
+            let suffix = normalized[normalized.index(after: atSign)...]
+            if Self.isEightASCIIDigits(suffix) {
                 return "\(self.canonicalAliasIdentity(base))-\(suffix)"
             }
         }
@@ -309,7 +319,7 @@ enum ModelsDevModelIDNormalizer {
             candidates.append(normalized)
         }
 
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = self.normalize(raw)
         append(trimmed)
 
         if trimmed.hasPrefix("openai/") {
@@ -334,8 +344,8 @@ enum ModelsDevModelIDNormalizer {
             let candidate = candidates[index]
             if let atSign = candidate.firstIndex(of: "@") {
                 let base = String(candidate[..<atSign])
-                let suffix = String(candidate[candidate.index(after: atSign)...])
-                if suffix.range(of: #"^\d{8}$"#, options: .regularExpression) != nil {
+                let suffix = candidate[candidate.index(after: atSign)...]
+                if Self.isEightASCIIDigits(suffix) {
                     append("\(base)-\(suffix)")
                 }
                 append(base)
@@ -344,23 +354,110 @@ enum ModelsDevModelIDNormalizer {
             }
 
             if !preserveDatedSnapshots {
-                if let dated = candidate.range(of: #"-\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) {
-                    append(String(candidate[..<dated.lowerBound]))
+                if let stripped = Self.strippingHyphenatedDateSuffix(candidate) {
+                    append(stripped)
                 }
-                if let compactDate = candidate.range(of: #"-\d{8}$"#, options: .regularExpression) {
-                    append(String(candidate[..<compactDate.lowerBound]))
+                if let stripped = Self.strippingCompactDateSuffix(candidate) {
+                    append(stripped)
                 }
             }
-            if let version = candidate.range(of: #"-v\d+:\d+$"#, options: .regularExpression) {
-                var base = candidate
-                base.removeSubrange(version)
-                append(base)
+            if let stripped = Self.strippingVersionSuffix(candidate) {
+                append(stripped)
             }
 
             index += 1
         }
 
         return candidates
+    }
+
+    private static func isASCIIDigit(_ byte: UInt8) -> Bool {
+        byte >= 0x30 && byte <= 0x39
+    }
+
+    private static func isEightASCIIDigits(_ value: Substring) -> Bool {
+        let utf8 = value.utf8
+        guard utf8.count == 8 else { return false }
+        return utf8.allSatisfy(Self.isASCIIDigit)
+    }
+
+    /// Strips a trailing `-\d{4}-\d{2}-\d{2}` date suffix without compiling a regex.
+    private static func strippingHyphenatedDateSuffix(_ value: String) -> String? {
+        let utf8 = value.utf8
+        guard utf8.count >= 11 else { return nil }
+        let start = utf8.index(utf8.endIndex, offsetBy: -11)
+        var cursor = start
+        func nextByte() -> UInt8 {
+            let byte = utf8[cursor]
+            cursor = utf8.index(after: cursor)
+            return byte
+        }
+        guard nextByte() == UInt8(ascii: "-"),
+              Self.isASCIIDigit(nextByte()),
+              Self.isASCIIDigit(nextByte()),
+              Self.isASCIIDigit(nextByte()),
+              Self.isASCIIDigit(nextByte()),
+              nextByte() == UInt8(ascii: "-"),
+              Self.isASCIIDigit(nextByte()),
+              Self.isASCIIDigit(nextByte()),
+              nextByte() == UInt8(ascii: "-"),
+              Self.isASCIIDigit(nextByte()),
+              Self.isASCIIDigit(nextByte())
+        else {
+            return nil
+        }
+        return String(value[..<start])
+    }
+
+    /// Strips a trailing `-\d{8}` compact date suffix without compiling a regex.
+    private static func strippingCompactDateSuffix(_ value: String) -> String? {
+        let utf8 = value.utf8
+        guard utf8.count >= 9 else { return nil }
+        let start = utf8.index(utf8.endIndex, offsetBy: -9)
+        guard utf8[start] == UInt8(ascii: "-") else { return nil }
+        var cursor = utf8.index(after: start)
+        while cursor < utf8.endIndex {
+            guard Self.isASCIIDigit(utf8[cursor]) else { return nil }
+            cursor = utf8.index(after: cursor)
+        }
+        return String(value[..<start])
+    }
+
+    /// Strips a trailing `-v\d+:\d+` version suffix without compiling a regex.
+    private static func strippingVersionSuffix(_ value: String) -> String? {
+        let utf8 = value.utf8
+        var cursor = utf8.endIndex
+        var minorDigits = 0
+        while cursor > utf8.startIndex {
+            let prev = utf8.index(before: cursor)
+            if Self.isASCIIDigit(utf8[prev]) {
+                minorDigits += 1
+                cursor = prev
+            } else {
+                break
+            }
+        }
+        guard minorDigits > 0, cursor > utf8.startIndex else { return nil }
+        let colonIndex = utf8.index(before: cursor)
+        guard utf8[colonIndex] == UInt8(ascii: ":") else { return nil }
+        cursor = colonIndex
+
+        var majorDigits = 0
+        while cursor > utf8.startIndex {
+            let prev = utf8.index(before: cursor)
+            if Self.isASCIIDigit(utf8[prev]) {
+                majorDigits += 1
+                cursor = prev
+            } else {
+                break
+            }
+        }
+        guard majorDigits > 0, cursor > utf8.startIndex else { return nil }
+        let vIndex = utf8.index(before: cursor)
+        guard utf8[vIndex] == UInt8(ascii: "v"), vIndex > utf8.startIndex else { return nil }
+        let dashIndex = utf8.index(before: vIndex)
+        guard utf8[dashIndex] == UInt8(ascii: "-") else { return nil }
+        return String(value[..<dashIndex])
     }
 }
 
@@ -648,6 +745,11 @@ enum ModelsDevUnknownModelRefreshOutcome: Equatable {
 }
 
 private let modelsDevCatalogRetryInterval: TimeInterval = 15 * 60
+private let modelsDevUnknownModelBackoffIntervals: [TimeInterval] = [
+    60 * 60,
+    4 * 60 * 60,
+    ModelsDevCache.ttlSeconds,
+]
 
 enum ModelsDevPricingPipeline {
     private static let refreshCoordinator = ModelsDevRefreshCoordinator()
@@ -701,19 +803,37 @@ enum ModelsDevPricingPipeline {
             return .unavailable
         }
 
-        let cachePath = ModelsDevCache.cacheFileURL(cacheRoot: cacheRoot).standardizedFileURL.path
-        _ = await self.refreshCoordinator.refresh(
-            cachePath: cachePath,
+        let scope = ModelsDevRefreshCoordinator.UnknownModelRefreshScope(
+            cachePath: ModelsDevCache.cacheFileURL(cacheRoot: cacheRoot).standardizedFileURL.path,
+            providerID: ModelsDevProvider.normalizeProviderID(providerID),
+            exactModelIDs: exactModelIDs)
+        let refreshResult = await self.refreshCoordinator.refreshForUnknownModels(
+            scope: scope,
+            unknownModelIDs: unknownModelIDs,
             now: now)
         {
             await self.performRefresh(now: now, cacheRoot: cacheRoot, client: client)
         }
 
         let refreshedCatalog = ModelsDevCache.load(now: now, cacheRoot: cacheRoot).artifact?.catalog
-        let pricingBecameAvailable = unknownModelIDs.contains {
-            refreshedCatalog?.pricing(providerID: providerID, modelID: $0, exactModelID: exactModelIDs) != nil
+        var resolvedModelIDs = Set<String>()
+        var stillUnknownModelIDs = Set<String>()
+        for modelID in unknownModelIDs {
+            if refreshedCatalog?.pricing(providerID: providerID, modelID: modelID, exactModelID: exactModelIDs) != nil {
+                resolvedModelIDs.insert(modelID)
+            } else {
+                stillUnknownModelIDs.insert(modelID)
+            }
         }
-        return pricingBecameAvailable ? .pricingAvailable : .unavailable
+        if refreshResult.succeeded, let refreshID = refreshResult.refreshID {
+            await self.refreshCoordinator.recordUnknownModelOutcome(
+                scope: scope,
+                resolvedModelIDs: resolvedModelIDs,
+                unresolvedModelIDs: stillUnknownModelIDs,
+                refreshID: refreshID,
+                now: now)
+        }
+        return resolvedModelIDs.isEmpty ? .unavailable : .pricingAvailable
     }
 
     private static func performRefresh(
@@ -743,37 +863,157 @@ enum ModelsDevPricingPipeline {
 }
 
 private actor ModelsDevRefreshCoordinator {
+    struct UnknownModelRefreshScope: Hashable, Sendable {
+        let cachePath: String
+        let providerID: String
+        let exactModelIDs: Bool
+    }
+
     private struct InFlightRefresh {
         let id: UUID
         let task: Task<Bool, Never>
     }
 
+    struct RefreshResult: Sendable {
+        let succeeded: Bool
+        let refreshID: UUID?
+    }
+
+    private struct UnresolvedModelKey: Hashable, Sendable {
+        let scope: UnknownModelRefreshScope
+        let modelID: String
+    }
+
+    private struct UnresolvedModelBackoff: Sendable {
+        let consecutiveMisses: Int
+        let lastRefreshID: UUID
+        let lastCheckedAt: Date
+        let nextRetryAt: Date
+    }
+
     private var inFlightByCachePath: [String: InFlightRefresh] = [:]
     private var lastCatalogAttemptByCachePath: [String: Date] = [:]
+    private var unresolvedBackoff: [UnresolvedModelKey: UnresolvedModelBackoff] = [:]
 
     func refresh(
         cachePath: String,
         now: Date,
         operation: @escaping @Sendable () async -> Bool) async -> Bool
     {
+        await self.performCoordinatedRefresh(cachePath: cachePath, now: now, operation: operation).succeeded
+    }
+
+    func refreshForUnknownModels(
+        scope: UnknownModelRefreshScope,
+        unknownModelIDs: Set<String>,
+        now: Date,
+        operation: @escaping @Sendable () async -> Bool) async -> RefreshResult
+    {
+        if let inFlight = self.inFlightByCachePath[scope.cachePath] {
+            let succeeded = await inFlight.task.value
+            return RefreshResult(succeeded: succeeded, refreshID: inFlight.id)
+        }
+        guard self.hasEligibleUnknownModel(
+            scope: scope,
+            unknownModelIDs: unknownModelIDs,
+            now: now)
+        else {
+            return RefreshResult(succeeded: false, refreshID: nil)
+        }
+        return await self.performCoordinatedRefresh(cachePath: scope.cachePath, now: now, operation: operation)
+    }
+
+    func recordUnknownModelOutcome(
+        scope: UnknownModelRefreshScope,
+        resolvedModelIDs: Set<String>,
+        unresolvedModelIDs: Set<String>,
+        refreshID: UUID,
+        now: Date)
+    {
+        for modelID in resolvedModelIDs {
+            let key = UnresolvedModelKey(
+                scope: scope,
+                modelID: ModelsDevModelIDNormalizer.normalize(modelID))
+            self.unresolvedBackoff.removeValue(forKey: key)
+        }
+
+        for modelID in unresolvedModelIDs {
+            let key = UnresolvedModelKey(
+                scope: scope,
+                modelID: ModelsDevModelIDNormalizer.normalize(modelID))
+            if let existing = self.unresolvedBackoff[key] {
+                if existing.lastRefreshID == refreshID {
+                    continue
+                }
+                if now >= existing.lastCheckedAt, now < existing.nextRetryAt {
+                    continue
+                }
+                let nextMisses = existing.consecutiveMisses + 1
+                let delay = Self.backoffInterval(forMisses: nextMisses)
+                self.unresolvedBackoff[key] = UnresolvedModelBackoff(
+                    consecutiveMisses: nextMisses,
+                    lastRefreshID: refreshID,
+                    lastCheckedAt: now,
+                    nextRetryAt: now.addingTimeInterval(delay))
+            } else {
+                let delay = Self.backoffInterval(forMisses: 1)
+                self.unresolvedBackoff[key] = UnresolvedModelBackoff(
+                    consecutiveMisses: 1,
+                    lastRefreshID: refreshID,
+                    lastCheckedAt: now,
+                    nextRetryAt: now.addingTimeInterval(delay))
+            }
+        }
+
+        if self.unresolvedBackoff.count > 256 {
+            self.unresolvedBackoff = self.unresolvedBackoff.filter { $0.value.nextRetryAt > now }
+        }
+    }
+
+    private func hasEligibleUnknownModel(
+        scope: UnknownModelRefreshScope,
+        unknownModelIDs: Set<String>,
+        now: Date) -> Bool
+    {
+        unknownModelIDs.contains { modelID in
+            let key = UnresolvedModelKey(
+                scope: scope,
+                modelID: ModelsDevModelIDNormalizer.normalize(modelID))
+            guard let backoff = self.unresolvedBackoff[key] else { return true }
+            return now < backoff.lastCheckedAt || now >= backoff.nextRetryAt
+        }
+    }
+
+    private static func backoffInterval(forMisses misses: Int) -> TimeInterval {
+        let index = max(0, min(misses - 1, modelsDevUnknownModelBackoffIntervals.count - 1))
+        return modelsDevUnknownModelBackoffIntervals[index]
+    }
+
+    private func performCoordinatedRefresh(
+        cachePath: String,
+        now: Date,
+        operation: @escaping @Sendable () async -> Bool) async -> RefreshResult
+    {
         if let inFlight = self.inFlightByCachePath[cachePath] {
-            return await inFlight.task.value
+            let succeeded = await inFlight.task.value
+            return RefreshResult(succeeded: succeeded, refreshID: inFlight.id)
         }
         if let lastAttempt = self.lastCatalogAttemptByCachePath[cachePath],
            now.timeIntervalSince(lastAttempt) < modelsDevCatalogRetryInterval
         {
-            return false
+            return RefreshResult(succeeded: false, refreshID: nil)
         }
         self.lastCatalogAttemptByCachePath[cachePath] = now
 
+        let refreshID = UUID()
         let inFlight = InFlightRefresh(
-            id: UUID(),
+            id: refreshID,
             task: Task { await operation() })
         self.inFlightByCachePath[cachePath] = inFlight
-        let result = await inFlight.task.value
+        let succeeded = await inFlight.task.value
         if self.inFlightByCachePath[cachePath]?.id == inFlight.id {
             self.inFlightByCachePath[cachePath] = nil
         }
-        return result
+        return RefreshResult(succeeded: succeeded, refreshID: refreshID)
     }
 }
