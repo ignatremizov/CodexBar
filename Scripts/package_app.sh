@@ -226,15 +226,15 @@ if [[ -f "$ICON_SOURCE" ]]; then
   iconutil --convert icns --output "$ICON_TARGET" "$ICON_SOURCE"
 fi
 
-BUNDLE_ID="com.steipete.codexbar"
+BUNDLE_ID="${CODEXBAR_BUNDLE_ID:-com.steipete.codexbar}"
 FEED_URL="https://raw.githubusercontent.com/steipete/CodexBar/main/appcast.xml"
 AUTO_CHECKS=true
 if [[ "$LOWER_CONF" == "debug" ]]; then
-  BUNDLE_ID="com.steipete.codexbar.debug"
+  BUNDLE_ID="${CODEXBAR_BUNDLE_ID:-com.steipete.codexbar.debug}"
   FEED_URL=""
   AUTO_CHECKS=false
 fi
-if [[ "$SIGNING_MODE" == "adhoc" ]]; then
+if [[ "$SIGNING_MODE" == "adhoc" || "$BUNDLE_ID" != "com.steipete.codexbar" ]]; then
   FEED_URL=""
   AUTO_CHECKS=false
 fi
